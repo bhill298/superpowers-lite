@@ -1,5 +1,12 @@
 # Live GPT-5.6-Luna evaluation
 
+For later GPT-6-Luna/GPT-5.6-Terra comparisons and a targeted GPT-5.6-Luna
+retest, see [the cross-model evaluation](MODEL_COMPARISON_EVALUATION.md).
+That follow-up adds installer guidance for inherited models and temporary
+workflow files. Older Luna passed reviewer dispatch without a special
+inheritance prompt and completed finishing/cleanup, but its full SDD rerun
+still missed other process requirements; it is not an unqualified pass.
+
 Run on September 25, 2026 (September 26 UTC), against installer commit
 `825c08d` and pinned upstream `5bf4e78011075bcfc0dc295f0724994cd123ee71`.
 This used real authenticated Codex CLI 0.156.1 model sessions on Windows,
