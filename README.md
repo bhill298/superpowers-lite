@@ -54,6 +54,8 @@ The full supporting skill library lives outside discovery roots, under `~/.local
 
 By default, Lite installs a short instruction block that applies only after you explicitly start a Lite workflow. It asks the agent to read complete skill instructions, track required stages and handoffs, load required finishing skills, and check verification/cleanup before claiming completion. It preserves user stopping points and approval gates. A matching task alone does not authorize starting a workflow, and subagents are told to complete their assigned task rather than restart the whole process.
 
+Version 2.2.2 clarifies complete reads after truncation, keeping temporary workflow reports out of commits, and checking that required workspace cleanup actually removed the directory. Its Codex adapter also distinguishes explicit model overrides from model inheritance, so an override allowlist does not imply that the active model is unavailable to children. Rerun the installer with your desired harness/skill selection to update the managed instructions, then restart sessions.
+
 | Harness | Global instruction file |
 |---|---|
 | Codex | `$CODEX_HOME/AGENTS.md`, or the existing nonempty `AGENTS.override.md` when that takes precedence |
@@ -188,6 +190,10 @@ Recovery rolls back an incomplete transaction, or completes backup archival for 
 - Existing explicit harness settings can disable skills, restrict private-file access, or prohibit subagents. Lite does not bypass those policies. Workflow and model compliance are not guaranteed by installer tests.
 
 ## Verification performed
+
+For 2.2.2, [the cross-model evaluation](tests/MODEL_COMPARISON_EVALUATION.md) records live Codex trials with GPT-6-Luna and GPT-5.6-Terra at medium effort. After targeted instruction fixes, Terra passed all 17 task objectives: 13 skill milestones, two manual-only controls, complete TDD, and complete delegated development through review, cleanup, and finishing. Minor Git-state/reporting inaccuracies remained. Both Luna versions still showed procedural misses in targeted long-workflow trials. These are individual samples, not reliability estimates or full projects for every skill.
+
+The 2.2.2 regression suite passed 117 tests on WSL Ubuntu; Windows ran 117 with five symlink-privilege skips and no failures. Native Codex, OpenCode v1, Claude, Pi, and Antigravity integration checks also passed. OpenCode v2 was not rerun because its optional local binary fixture was unavailable.
 
 All installer tests use temporary homes. The table below records historical checks for the original 2.0 implementation; it is not a claim that every integration check has been rerun for each subsequent change.
 
