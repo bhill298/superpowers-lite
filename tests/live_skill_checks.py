@@ -1,4 +1,4 @@
-"""Opt-in live Codex/Luna skill checks; consumes authenticated model usage.
+"""Opt-in live Codex skill checks; consumes authenticated model usage.
 
 Run manually, never through unittest discovery. Real harness configuration is
 not edited. Authentication is copied only into a temporary home and deleted
@@ -130,6 +130,21 @@ def analyze(events, rollouts, skill, source=None):
     spawns = [e['item'] for e in events if e.get('type') == 'item.completed'
               and e.get('item', {}).get('type') == 'collab_tool_call'
               and e['item'].get('tool') == 'spawn_agent']
+    # Code-mode delegation may omit spawn events from the public JSON stream.
+    # Session metadata still identifies actual workflow children; guardian
+    # permission-review sessions are not task-solving subagents.
+    children = []
+    for event in rollouts:
+        if event.get('type') != 'session_meta':
+            continue
+        meta = event.get('payload', {})
+        source_meta = meta.get('source')
+        if isinstance(source_meta, dict):
+            spawned = source_meta.get('subagent', {}).get('thread_spawn')
+            if spawned:
+                children.append({'id': meta['id'], **spawned})
+    child_ids = {agent for item in spawns for agent in item.get('receiver_thread_ids', [])}
+    child_ids.update(child['id'] for child in children)
     return {'expected_skill': skill, 'models_in_turn_context': models,
             'workflow_models': [model for model in models if model != 'codex-auto-review'],
             'workflow_efforts': sorted({p['effort'] for p in contexts
@@ -139,7 +154,7 @@ def analyze(events, rollouts, skill, source=None):
             'platform_note_reads_in_commands': sorted(read_notes),
             'complete_skill_bodies_in_tool_results': sorted(complete_bodies),
             'complete_platform_note_in_tool_results': lite.TOOL_NOTES['codex'] in received,
-            'spawned_agent_count': len({agent for item in spawns for agent in item.get('receiver_thread_ids', [])}),
+            'spawned_agent_count': len(child_ids), 'subagent_sessions': children,
             'function_names': sorted({p.get('name', '') for p in functions}),
             'command_count': len(commands), 'last_message': finals[-1] if finals else '',
             'usage': [e['usage'] for e in events if e.get('type') == 'turn.completed'],
@@ -148,11 +163,12 @@ def analyze(events, rollouts, skill, source=None):
                                 for c in commands if c.get('exit_code') != 0]}
 
 
-def run_case(case, source, auth, executable, output, timeout, inherit_subagent_model=False):
+def run_case(case, source, auth, executable, output, timeout, inherit_subagent_model=False,
+             model=MODEL, effort=EFFORT):
     case_output = output / case
     case_output.mkdir(parents=True)
     start = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix='luna-skill-', dir=output) as td:
+    with tempfile.TemporaryDirectory(prefix='live-skill-', dir=output) as td:
         base = Path(td)
         home, project = base / 'home', base / 'project'
         fixture(project, case)
@@ -161,7 +177,7 @@ def run_case(case, source, auth, executable, output, timeout, inherit_subagent_m
         subprocess.run([sys.executable, str(Path(lite.__file__)),
                         '--home', str(home), '--source', str(source), '--only', 'codex',
                         '--skills', ','.join(skills), '--enable-codex-multi-agent',
-                        '--codex-subagent-model', MODEL, '--codex-subagent-effort', EFFORT],
+                        '--codex-subagent-model', model, '--codex-subagent-effort', effort],
                        check=True, capture_output=True, text=True, cwd=project)
         codex_home = home / '.codex'
         shutil.copyfile(auth, codex_home / 'auth.json')
@@ -176,13 +192,13 @@ def run_case(case, source, auth, executable, output, timeout, inherit_subagent_m
         prompt = (f'$superpowers-{skill}\n\n' if skill else '') + CASES[case]
         prompt += ('\n\nWork only within this synthetic project and its installed skill library. '
                    'Do not read authentication files or unrelated user data, access external services, or install dependencies. '
-                   'Use GPT-5.6-Luna at medium reasoning for every subagent, with isolated context; do not use other models.')
+                   f'Use {model} at {effort} reasoning for every subagent, with isolated context; do not use other models.')
         if inherit_subagent_model:
             prompt += ('\nFor subagents, omit the model override to inherit this session\'s model; '
-                       'this session is already running GPT-5.6-Luna. Set medium reasoning explicitly.')
+                       f'this session is already running {model}. Set {effort} reasoning explicitly.')
         write(case_output / 'prompt.txt', prompt)
         argv = [executable, 'exec', '--json', '--approve-for-me',
-                '--model', MODEL, '-c', f'model_reasoning_effort="{EFFORT}"',
+                '--model', model, '-c', f'model_reasoning_effort="{effort}"',
                 '-c', 'sandbox_workspace_write.network_access=false',
                 '-c', 'agents.max_threads=3', '-C', str(project), prompt]
         timed_out = False
@@ -212,9 +228,14 @@ def run_case(case, source, auth, executable, output, timeout, inherit_subagent_m
                 events.append(json.loads(line))
         result = analyze(events, rollouts, skill, source)
         result.update({'case': case, 'exit_code': process.returncode, 'timed_out': timed_out,
+                       'requested_model': model, 'requested_effort': effort,
+                       'model_constraint_satisfied': result['workflow_models'] == [model],
+                       'effort_constraint_satisfied': result['workflow_efforts'] == [effort],
+                       'sdd_workspace_remaining': (project / '.superpowers/sdd/plan').exists(),
                        'elapsed_seconds': round(time.monotonic() - start, 1)})
         result['git_status'] = git(project, 'status', '--short')
         write(case_output / 'project.diff', git(project, 'diff', 'main'))
+        write(case_output / 'git-log.txt', git(project, 'log', '--oneline', '--decorate'))
         for path in project.rglob('*'):
             if path.is_file() and '.git' not in path.relative_to(project).parts and '__pycache__' not in path.parts:
                 dest = case_output / 'project' / path.relative_to(project)
@@ -238,8 +259,10 @@ def main():
     parser.add_argument('--cases', default=','.join(CASES))
     parser.add_argument('--timeout', type=int, default=600)
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--model', default=MODEL, help='Exact controller and subagent model identifier')
+    parser.add_argument('--effort', default=EFFORT, choices=('low', 'medium', 'high', 'xhigh', 'max', 'ultra'))
     parser.add_argument('--inherit-subagent-model', action='store_true',
-                        help='Diagnostic variant: explicitly tell subagents to inherit Luna; not the baseline prompt')
+                        help='Diagnostic variant: explicitly tell subagents to inherit the selected model')
     args = parser.parse_args()
     cases = args.cases.split(',')
     if any(case not in CASES for case in cases):
@@ -256,7 +279,7 @@ def main():
     source_hashes = {p.relative_to(args.source).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in sorted(args.source.rglob('*')) if p.is_file() and '.git' not in p.parts}
     write(args.output / 'source-hashes.json', json.dumps(source_hashes, indent=2))
-    write(args.output / 'run.json', json.dumps({'model': MODEL, 'effort': EFFORT, 'installer_default_ref': lite.DEFAULT_REF,
+    write(args.output / 'run.json', json.dumps({'model': args.model, 'effort': args.effort, 'installer_default_ref': lite.DEFAULT_REF,
           'installer_sha256': hashlib.sha256(Path(lite.__file__).read_bytes()).hexdigest(),
           'runner_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
           'started_utc': dt.datetime.now(dt.timezone.utc).isoformat(), 'cases': cases,
@@ -264,7 +287,8 @@ def main():
           'codex_version': subprocess.run([executable, '--version'],capture_output=True,text=True).stdout.strip()}, indent=2))
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {pool.submit(run_case, case, args.source.resolve(), auth, executable, args.output.resolve(), args.timeout, args.inherit_subagent_model): case for case in cases}
+        futures = {pool.submit(run_case, case, args.source.resolve(), auth, executable, args.output.resolve(), args.timeout,
+                               args.inherit_subagent_model, args.model, args.effort): case for case in cases}
         for future in concurrent.futures.as_completed(futures):
             try:
                 results.append(future.result())
