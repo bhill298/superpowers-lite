@@ -30,7 +30,7 @@ if sys.version_info < (3, 11):
     raise SystemExit('Python 3.11 or newer is required for validated TOML configuration.')
 import tomllib
 
-VERSION = '2.2.1'
+VERSION = '2.2.2'
 SCHEMA = 3
 REPO = 'obra/superpowers'
 DEFAULT_REF = '5bf4e78011075bcfc0dc295f0724994cd123ee71'
@@ -375,7 +375,7 @@ def copy_library(source, destination):
 
 
 TOOL_NOTES = {
-    'codex': 'Use the actual Codex tools exposed in this session. Spawn isolated children (fork_turns: "none") when supported. Model/effort overrides must follow the current spawn schema and allowlist. Use followup_task or the available resume/send tool for fix rounds. Use the native plan tool when available.',
+    'codex': 'Use the actual Codex tools exposed in this session. Spawn isolated children (fork_turns: "none") when supported. Model/effort overrides must follow the current spawn schema and allowlist. The override allowlist limits explicit overrides, not models available through inheritance or configured defaults. Never conclude that a requested model is unavailable merely because it is absent from that list. Context isolation and model selection are separate: fork_turns: "none" does not itself require a model override. Preserve explicit user model/effort constraints. When the user requests the active model and the tool supports inheritance, omit the model override to inherit it; retain the requested effort. A rejected override is not permission to switch models. If a constraint cannot be honored, report the blocker. Use followup_task or the available resume/send tool for fix rounds. Use the native plan tool when available.',
     'opencode1': 'Use task with subagent_type "general" for subagents; todowrite for todos; read for files; bash for shell commands. Follow the actual exposed tool schemas.',
     'opencode2': 'Use subagent with agent "general" for subagents, read for files, and shell for shell commands. Keep a Markdown checklist when no todo tool is exposed. Follow the actual exposed tool schemas.',
     'claude': 'Use Agent (or Task on older versions) with general-purpose for subagents and the available native task/todo tools. Respect the actual tool schemas and nested-agent limits of this version.',
