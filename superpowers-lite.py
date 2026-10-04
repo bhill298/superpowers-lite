@@ -46,7 +46,7 @@ WORKFLOW_GUIDANCE = '''## Superpowers Lite: explicitly started workflows
 
 Apply this section only after the user explicitly starts a Superpowers Lite workflow, and only within that task. Otherwise do not load or start Superpowers skills. A matching task alone is not authorization.
 
-Read the active entry's full private skill and platform notes. Read truncated instructions in smaller chunks. Keep a short checklist of the workflow's required stages, skill handoffs, verification, cleanup, and user decision gates.
+Read the active entry's full private skill and platform notes. Read required skill files separately. Check for truncated output and read any missing sections in smaller chunks. Keep a short checklist of the workflow's required stages, skill handoffs, verification, cleanup, and user decision gates.
 
 When the workflow requires another Superpowers skill, read its full SKILL.md using the active entry's private-library mapping and follow it before proceeding. Do not substitute memory, a summary, or an improvised equivalent. A required finishing skill is part of the workflow, even after implementation and reviews pass.
 
