@@ -50,6 +50,8 @@ Read the active entry's full private skill and platform notes. Read required ski
 
 When the workflow requires another Superpowers skill, read its full SKILL.md using the active entry's private-library mapping and follow it before proceeding. Do not substitute memory, a summary, or an improvised equivalent. A required finishing skill is part of the workflow, even after implementation and reviews pass.
 
+Do not commit files in a temporary plan workspace, including ledgers, briefs, reports, or review packages, unless the user explicitly asks. Pass this constraint to workers. When cleanup requires removing that workspace, verify it is absent; a clean Git status is insufficient. Preserve pre-existing or user-owned files and report cleanup blockers.
+
 Before reporting completion, check that every required handoff and cleanup step is actually done. Continue outstanding authorized steps; if blocked, identify the missing step and reason rather than claiming completion. Respect explicit user stopping points and required approval gates; do not merge, push, delete branches, or start unrelated work without authorization. Subagents perform their assigned task only and report outstanding obligations to the parent; they do not restart the whole workflow.
 '''
 
