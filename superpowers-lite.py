@@ -353,11 +353,14 @@ def frontmatter_body(text, where):
         raise SetupError(f'{where}: unterminated YAML frontmatter')
     # Headers in the private tree are descriptive data, not harness config.
     # Refuse behavioral extensions instead of silently losing hooks/context.
-    for line in lines[1:end]:
-        if line.strip() and not line.startswith((' ', '\t', '#')):
-            match = re.match(r'([a-zA-Z][\w/-]*):', line)
-            if not match or match[1] not in {'name', 'description', 'metadata', 'license', 'compatibility'}:
-                raise SetupError(f'{where}: unsupported upstream frontmatter; review before upgrading: {line.strip()}')
+    header = [line for line in lines[1:end] if line.strip() and not line.lstrip().startswith('#')]
+    indent = min((len(line) - len(line.lstrip()) for line in header), default=0)
+    for line in header:
+        if line[indent].isspace():
+            continue
+        match = re.match(r'([a-zA-Z][\w/-]*):', line[indent:])
+        if not match or match[1] not in {'name', 'description', 'metadata', 'license', 'compatibility'}:
+            raise SetupError(f'{where}: unsupported upstream frontmatter; review before upgrading: {line.strip()}')
     body = ''.join(lines[end + 1:]).strip()
     if not body:
         raise SetupError(f'{where}: empty skill body')
@@ -1412,19 +1415,26 @@ def markdown_contract(text):
 
 def unresolved_references(bundle):
     missing = set()
+    root = bundle.resolve()
     for path in bundle.rglob('*.md'):
         text = read(path)
-        references = re.findall(r'\]\(([^\s)]+)', text)
-        references += re.findall(r'`((?:\.{1,2}/|scripts/|references/|templates/)[^`\s]+)', text)
-        for target in references:
+        references = [(path.parent, t) for t in re.findall(r'\]\(([^\s)]+)', text)]
+        parts = path.relative_to(bundle).parts
+        skill = bundle.joinpath(*parts[:2]) if len(parts) > 2 and parts[0] == 'skills' else path.parent
+        for target in re.findall(r'`(?:(?:bash|sh|node|python3?)\s+)?((?:\.{1,2}/|scripts/|references/|templates/)[^`\s]+)', text):
+            # Inline helper paths follow the entry's skill-relative mapping.
+            # Markdown links stay relative to the document containing them.
+            base = skill if target.startswith(('scripts/', './scripts/')) else path.parent
+            references.append((base, target))
+        for base, target in references:
             target = target.strip('<>')
             if target.startswith(('#', '/', '~')) or re.match(r'[a-zA-Z][\w+.-]*:', target):
                 continue
             if any(char in target for char in ('{', '}', '*', '<', '>')):
                 continue
             relative = urllib.parse.unquote(target.split('#')[0].split('?')[0])
-            resolved = (path.parent / relative).resolve()
-            if relative and (not resolved.is_relative_to(bundle.resolve()) or not resolved.exists()):
+            resolved = (base / relative).resolve()
+            if relative and (not resolved.is_relative_to(root) or not resolved.exists()):
                 missing.add((path.relative_to(bundle).as_posix(), target))
         for name in re.findall(r'\bsuperpowers:([a-z0-9]+(?:-[a-z0-9]+)*)', text):
             if not (bundle / 'skills' / name / 'SKILL.md').is_file():
@@ -1470,7 +1480,7 @@ def compatibility_issues(previous, candidate):
     return issues
 
 
-def validate_ref_installations(previous, candidate, temporary):
+def validate_ref_installations(previous, candidate, temporary, skills):
     """Exercise both adapters with temporary homes, without running upstream code."""
     for major in ('1', '2'):
         home = temporary / ('validation-home-' + major)
@@ -1478,12 +1488,17 @@ def validate_ref_installations(previous, candidate, temporary):
         layout = Layout(str(home))
         with contextlib.redirect_stdout(io.StringIO()):
             main(common + ['--source', str(previous)])
-            main(common + ['--source', str(candidate)])
+            update = common + ['--source', str(candidate), '--skills', ','.join(skills)]
+            main(update)
             installed = fingerprint(home)
-            main(common + ['--source', str(candidate)])
+            main(update)
             if fingerprint(home) != installed:
                 raise SetupError(f'OpenCode v{major} validation: repeated update is not idempotent')
             state = load_manifest(layout)
+            expected = {'superpowers-' + s for s in skills}
+            if set(state['harnesses']) != set(HARNESSES) or any(
+                    set(record['entries']) != expected for record in state['harnesses'].values()):
+                raise SetupError('Candidate installation did not create every public entry')
             for record in state['harnesses'].values():
                 if fingerprint(layout.store / 'bundles' / record['bundle']) != record['bundle']:
                     raise SetupError('Candidate library failed content verification')
@@ -1491,8 +1506,10 @@ def validate_ref_installations(previous, candidate, temporary):
                     if fingerprint(Path(entry['path'])) != entry['digest']:
                         raise SetupError('Candidate entry failed ownership verification')
             main(common + ['--uninstall', '--prune'])
-            if load_manifest(layout)['harnesses'] or any(layout.entry(h, 'superpowers-' + s).exists() for h in HARNESSES for s in DEFAULT_SKILLS):
+            if load_manifest(layout)['harnesses'] or any(layout.entry(h, name).exists() for h in HARNESSES for name in expected):
                 raise SetupError('Candidate uninstall validation failed')
+            if any((layout.store / 'bundles').iterdir()):
+                raise SetupError('Candidate uninstall left unused private libraries')
             if any(layout.config(h).exists() for h in ('codex', 'opencode')):
                 raise SetupError('Candidate uninstall left owned configuration')
             if any(path.exists() for h in HARNESSES for path in layout.instruction_paths(h)):
@@ -1527,11 +1544,11 @@ def update_default_ref(dry_run=False):
             print(f'Checking installer compatibility: {DEFAULT_REF} -> {latest}')
             try:
                 old_bundle, _, _ = build_bundle(previous, temporary / 'previous')
-                new_bundle, _, _ = build_bundle(candidate, temporary / 'candidate')
+                new_bundle, _, skills = build_bundle(candidate, temporary / 'candidate')
                 issues = compatibility_issues(old_bundle, new_bundle)
                 if issues:
                     raise SetupError('\n  ' + '\n  '.join(issues))
-                validate_ref_installations(previous, candidate, temporary)
+                validate_ref_installations(previous, candidate, temporary, skills)
             except (SetupError, OSError, ValueError) as exc:
                 raise SetupError(f'Compatibility check rejected {DEFAULT_REF} -> {latest}; DEFAULT_REF unchanged.\n{exc}') from exc
             start, end = matches[0].span(1)

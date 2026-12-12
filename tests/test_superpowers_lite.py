@@ -834,6 +834,11 @@ class RefUpdateTests(unittest.TestCase):
         put(self.candidate / 'skills/brainstorming/SKILL.md', '---\nname: brainstorming\nhooks: {}\n---\nDo work.\n')
         self.assert_rejected('unsupported upstream frontmatter')
 
+    def test_indented_behavioral_metadata_is_reported(self):
+        put(self.candidate / 'skills/brainstorming/SKILL.md',
+            '---\n# Upstream header\n  name: brainstorming\n  hooks: {}\n---\nDo work.\n')
+        self.assert_rejected('unsupported upstream frontmatter')
+
     def test_changed_executable_example_is_reported(self):
         path = self.candidate / 'skills/brainstorming/SKILL.md'
         put(path, path.read_text() + '\n```sh\nnew-helper --changed-interface\n```\n')
@@ -848,6 +853,20 @@ class RefUpdateTests(unittest.TestCase):
         path = self.candidate / 'skills/brainstorming/SKILL.md'
         put(path, path.read_text() + '\nUse superpowers:missing-skill.\n')
         self.assert_rejected('New unresolved reference.*superpowers:missing-skill')
+
+    def test_helper_commands_in_references_use_the_skill_directory(self):
+        reference = self.candidate / 'skills/brainstorming/references/review.md'
+        put(reference, 'Run `bash scripts/helper ARG` and `scripts/helper`. Read [notes](notes.md).\n')
+        put(reference.with_name('notes.md'), 'Extra instructions.\n')
+        self.assertEqual(lite.unresolved_references(self.candidate), set())
+        put(reference, 'Run `bash scripts/missing ARG`.\n')
+        self.assert_rejected('New unresolved reference.*scripts/missing')
+
+    def test_updater_exercises_nondefault_entries(self):
+        # A new upstream skill must work with Lite's default prefix as well.
+        name = 'a' * 60
+        put(self.candidate / 'skills' / name / 'SKILL.md', f'---\nname: {name}\n---\nUse this skill.\n')
+        self.assert_rejected('invalid final name')
 
     def test_existing_unresolved_reference_does_not_block_prose(self):
         for root in (self.previous, self.candidate):
