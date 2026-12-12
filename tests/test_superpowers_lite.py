@@ -313,6 +313,15 @@ class InstallerTests(unittest.TestCase):
         self.run_cli('--uninstall', '--only', 'codex')
         self.assertEqual(lite.tomllib.loads(cfg.read_text()), {'features': {'other': True}, 'agents': {'default_subagent_model': 'old'}})
 
+    def test_codex_tuning_preserves_unicode_project_paths_and_escaped_del(self):
+        cfg = self.layout.config('codex')
+        put(cfg, '["\U0001f4be"]\nnote = "escaped\\u007f"\n[projects."C:/work/\U0001f4be"]\ntrust_level = "trusted"\n')
+        original = lite.tomllib.loads(lite.read(cfg))
+        self.run_cli('--only', 'codex', '--codex-subagent-effort', 'high')
+        self.assertEqual(lite.tomllib.loads(lite.read(cfg))['projects'], original['projects'])
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertEqual(lite.tomllib.loads(lite.read(cfg)), original)
+
     def test_symlink_config_format_survives_install_update_uninstall(self):
         cfg = self.layout.config('codex')
         target = self.base / 'dotfiles' / 'codex-config'
