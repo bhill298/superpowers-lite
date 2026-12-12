@@ -492,6 +492,7 @@ class ConfigEdit:
         self.initial = copy.deepcopy(self.data)
         self.ops = []
         self.conflicts = set()
+        self.instruction_index = None
 
     def put(self, path, value):
         present, old = get_at(self.data, path)
@@ -524,6 +525,32 @@ class ConfigEdit:
         self.ops.append({'kind': 'order', 'path': path, 'before': before, 'after': after})
         set_at(self.data, path, True, {key: table[key] for key in after})
 
+    def add_instruction(self, path):
+        present, value = get_at(self.data, ['instructions'])
+        if present and (not isinstance(value, list) or not all(isinstance(p, str) for p in value)):
+            raise SetupError(f'{self.path}: instructions must be a list of paths')
+        paths = list(value) if present else []
+        if path not in paths:
+            paths.insert(len(paths) if self.instruction_index is None else self.instruction_index, path)
+            self.put(['instructions'], paths)
+
+    def release_instruction(self, op, current):
+        # Older manifests also store the whole array. Only the one path
+        # introduced by Lite belongs to us, even if the user reordered it.
+        before = op['before'] if op['before_exists'] else []
+        after = op['after']
+        if not all(isinstance(paths, list) and all(isinstance(p, str) for p in paths)
+                   for paths in (before, after, current)):
+            return False
+        added = [p for p in after if p not in before]
+        if len(added) != 1 or current.count(added[0]) != 1:
+            return False
+        self.instruction_index = current.index(added[0])
+        current.pop(self.instruction_index)
+        if not current and not op['before_exists']:
+            del self.data['instructions']
+        return True
+
     def release(self, record):
         self.created = record.get('created', False)
         for op in reversed(record['ops']):
@@ -537,6 +564,8 @@ class ConfigEdit:
                 else:
                     warn(f'Preserving user-modified setting order {self.path}: {".".join(op["path"])}')
                     self.conflicts.add(tuple(op['path']))
+                continue
+            if op['path'] == ['instructions'] and self.release_instruction(op, current):
                 continue
             if present and current == op['after']:
                 set_at(self.data, op['path'], op['before_exists'], op['before'])
@@ -912,10 +941,23 @@ def legacy_entries(layout):
     return result
 
 
-def plugin_conflicts(layout, harnesses):
+def opencode_fallback_enabled(version):
+    # An audit without a version override checks current OpenCode behavior.
+    supported = version is None or version[0] == 1 or version == (2,) or version >= (2, 3, 1)
+    return supported and not any(os.environ.get(k, '').lower() in ('1', 'true') for k in
+                                 ('OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT'))
+
+
+def has_bootstrap(text):
+    return re.search(r'using-superpowers|superpowers-codex\s+bootstrap|<superpowers', OLD_BLOCK_RE.sub('', text), re.I)
+
+
+def plugin_conflicts(layout, harnesses, version=None):
     issues = []
     projects = [] if layout.isolated else [Path.cwd(), *Path.cwd().parents]
     configs = []
+    fallback = layout.home / '.claude/CLAUDE.md'
+    explicit_fallback = False
     if 'opencode' in harnesses:
         dirs = [layout.opencode] + [p / '.opencode' for p in projects]
         if not layout.isolated:
@@ -927,7 +969,7 @@ def plugin_conflicts(layout, harnesses):
             configs.extend(directory / n for n in ('opencode.json', 'opencode.jsonc'))
         configs += [p / n for p in projects for n in ('opencode.json', 'opencode.jsonc')]
         if layout.config_override:
-            configs.append(Path(layout.config_override))
+            configs.append(Path(layout.config_override).expanduser())
         if not layout.isolated and 'superpowers' in os.environ.get('OPENCODE_CONFIG_CONTENT', '').lower():
             issues.append('OPENCODE_CONFIG_CONTENT references superpowers')
     if 'claude' in harnesses:
@@ -957,6 +999,8 @@ def plugin_conflicts(layout, harnesses):
         data = load_json(read(path))
         if not isinstance(data, dict):
             raise SetupError(f'Invalid configuration object: {path}')
+        if isinstance(data.get('instructions'), list) and fallback.as_posix() in data['instructions']:
+            explicit_fallback = True
         for key in ('plugin', 'plugins'):
             if 'superpowers' in json.dumps(data.get(key, [])).lower():
                 issues.append(f'{path}: {key}')
@@ -988,6 +1032,9 @@ def plugin_conflicts(layout, harnesses):
         instructions += [layout.claude / 'CLAUDE.md']
     if 'opencode' in harnesses:
         instructions += [layout.opencode / 'AGENTS.md']
+        implicit_fallback = opencode_fallback_enabled(version) and not (layout.opencode / 'AGENTS.md').is_file()
+        if (explicit_fallback or implicit_fallback) and fallback.is_file() and has_bootstrap(read(fallback)):
+            issues.append(f'Existing full bootstrap in OpenCode instruction fallback: {fallback}')
     if 'pi' in harnesses:
         instructions += layout.instruction_paths('pi')
     if 'antigravity' in harnesses:
@@ -1002,10 +1049,8 @@ def plugin_conflicts(layout, harnesses):
                          for n in ('AGENTS.md', 'GEMINI.md')]
     instructions += [p / n for p in projects for n in ('AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', '.claude/CLAUDE.md')]
     for path in dict.fromkeys(instructions):
-        if path.is_file():
-            text = OLD_BLOCK_RE.sub('', read(path))
-            if re.search(r'using-superpowers|superpowers-codex\s+bootstrap|<superpowers', text, re.I):
-                issues.append(f'{path}: unmarked Superpowers bootstrap instructions')
+        if path.is_file() and has_bootstrap(read(path)):
+            issues.append(f'{path}: unmarked Superpowers bootstrap instructions')
     return sorted(set(issues))
 
 
@@ -1127,8 +1172,9 @@ def prepare(args, layout, temp):
         selected &= set(old['harnesses'])
         if not selected:
             raise SetupError('No selected harness has an owned installation.')
-    conflicts = plugin_conflicts(layout, selected)
-    if conflicts and not args.uninstall:
+    version = opencode_version(args.opencode_version) if 'opencode' in selected and not args.uninstall else None
+    conflicts = [] if args.uninstall else plugin_conflicts(layout, selected, version)
+    if conflicts:
         raise SetupError('Existing full bootstrap/plugin detected. Disable it in its harness first:\n  ' + '\n  '.join(conflicts))
     plan = Plan(layout.store)
     legacy = legacy_entries(layout)
@@ -1154,7 +1200,6 @@ def prepare(args, layout, temp):
         if library_before not in (None, digest):
             raise SetupError(f'Private library was modified: {destination}')
         plan.add(destination, bundle, 'private upstream library, original paths preserved', expected=library_before)
-        version = opencode_version(args.opencode_version) if 'opencode' in selected else None
         major = version[0] if version else None
     edits = {}
     def config(path):
@@ -1235,32 +1280,24 @@ def prepare(args, layout, temp):
             entries[name] = {'path': str(path.absolute()), 'digest': fingerprint(stage), 'upstream_name': skill}
         if harness == 'opencode':
             edit = config(layout.config(harness))
-            # V1 and V2 since 2.3.1 fall back to this fixed path when there
-            # is no global AGENTS.md. A major-only override targets current V2.
-            supports_fallback = major == 1 or version == (2,) or version >= (2, 3, 1)
             fallback = layout.home / '.claude' / 'CLAUDE.md'
             agents = layout.opencode / 'AGENTS.md'
             previously_absent = instruction_edit(agents).original is None
             still_owned_file = (prior.get('instruction') or {}).get('created', False)
             # Include upgrades from Lite versions that didn't know about
             # the V2 fallback. Don't import a Lite-only Claude reminder.
-            claude_record = old['harnesses'].get('claude', {}).get('instruction')
-            lite_only = (claude_record and claude_record['created'] and Path(claude_record['path']) == fallback
-                         and fallback.is_file()
-                         and hashlib.sha256(fallback.read_bytes().strip()).hexdigest() == claude_record['digest'])
-            if (guidance and supports_fallback and (previously_absent or still_owned_file)
-                    and fallback.is_file() and not lite_only
-                    and not any(os.environ.get(k, '').lower() in ('1', 'true') for k in
-                                ('OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT'))):
-                if re.search(r'using-superpowers|superpowers-codex\s+bootstrap|<superpowers', OLD_BLOCK_RE.sub('', read(fallback)), re.I):
+            tuning.pop('claude_instruction_fallback', None)
+            if (guidance and opencode_fallback_enabled(version) and (previously_absent or still_owned_file)
+                    and fallback.is_file()):
+                contents = fallback.read_bytes().removeprefix(b'\xef\xbb\xbf').strip()
+                claude_record = old['harnesses'].get('claude', {}).get('instruction')
+                lite_only = (claude_record and Path(claude_record['path']) == fallback
+                             and hashlib.sha256(contents).hexdigest() == claude_record['digest'])
+                if has_bootstrap(contents.decode('utf-8')):
                     raise SetupError(f'Existing full bootstrap in OpenCode instruction fallback: {fallback}')
-                present, value = get_at(edit.data, ['instructions'])
-                if present and (not isinstance(value, list) or not all(isinstance(p, str) for p in value)):
-                    raise SetupError(f'{edit.path}: instructions must be a list of paths')
-                paths = list(value) if present else []
-                if fallback.as_posix() not in paths:
-                    edit.put(['instructions'], paths + [fallback.as_posix()])
-                tuning['claude_instruction_fallback'] = True
+                if contents and not lite_only:
+                    edit.add_instruction(fallback.as_posix())
+                    tuning['claude_instruction_fallback'] = True
             if args.migrate_legacy:
                 names = {p.name for p in legacy if (p / 'SKILL.md').is_file()}
                 present, rules = get_at(edit.data, ['permission', 'skill'])
@@ -1551,7 +1588,8 @@ def main(argv=None):
         recover(layout.store)
         return 0
     if args.audit:
-        conflicts = plugin_conflicts(layout, set(args.only.split(',')) if args.only else set(HARNESSES))
+        version = opencode_version(args.opencode_version) if args.opencode_version is not None else None
+        conflicts = plugin_conflicts(layout, set(args.only.split(',')) if args.only else set(HARNESSES), version)
         for item in conflicts:
             print('CONFLICT: ' + item)
         print('No known bootstrap entry points found.' if not conflicts else 'Disable full installs before installing Lite.')

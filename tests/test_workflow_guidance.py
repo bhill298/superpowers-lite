@@ -194,11 +194,69 @@ class InstructionTests(unittest.TestCase):
         self.assertFalse(cfg.exists())
         self.assertEqual(fallback.read_text(), '# User rules\n')
 
+    def test_fallback_ownership_survives_other_instruction_edits(self):
+        fallback = self.layout.claude / 'CLAUDE.md'
+        fixtures.put(fallback, '# Shared rules\n')
+        cfg = self.layout.config('opencode')
+        fixtures.put(cfg, '{"instructions":["original.md"]}')
+        args = ['--only', 'opencode', '--opencode-version', '2']
+        self.run_cli(*args)
+        paths = ['new.md', fallback.as_posix(), 'last.md']
+        fixtures.put(cfg, json.dumps({'instructions': paths}))
+        original = cfg.read_bytes()
+        for _ in range(2):
+            self.run_cli(*args)
+            self.assertEqual(cfg.read_bytes(), original)
+        self.run_cli(*args, '--uninstall')
+        self.assertEqual(json.loads(cfg.read_text()), {'instructions': ['new.md', 'last.md']})
+
+    def test_fallback_uninstall_releases_only_the_added_path(self):
+        fallback = self.layout.claude / 'CLAUDE.md'
+        fixtures.put(fallback, '# Shared rules\n')
+        cfg = self.layout.config('opencode')
+        self.run_cli('--only', 'opencode')
+        data = json.loads(cfg.read_text())
+        data['instructions'].append('keep.md')
+        fixtures.put(cfg, json.dumps(data))
+        self.run_cli('--only', 'opencode', '--uninstall')
+        self.assertEqual(json.loads(cfg.read_text()), {'instructions': ['keep.md']})
+
+    def test_deleted_fallback_is_not_silently_reinstated(self):
+        fixtures.put(self.layout.claude / 'CLAUDE.md', '# Shared rules\n')
+        self.run_cli('--only', 'opencode', '--opencode-version', '2')
+        cfg = self.layout.config('opencode')
+        fixtures.put(cfg, '{"instructions":["user.md"]}')
+        with self.assertRaisesRegex(lite.SetupError, 'User-modified owned setting'):
+            self.run_cli('--only', 'opencode', '--opencode-version', '2')
+        self.run_cli('--only', 'opencode', '--uninstall')
+        self.assertEqual(cfg.read_text(), '{"instructions":["user.md"]}')
+
     def test_v2_does_not_import_lite_only_claude_instructions(self):
         self.run_cli('--only', 'claude')
         for _ in range(2):
             self.run_cli('--only', 'opencode', '--opencode-version', '2')
             self.assertFalse(self.layout.config('opencode').exists())
+
+    def test_empty_claude_file_never_needs_an_explicit_fallback(self):
+        fixtures.put(self.layout.claude / 'CLAUDE.md', '')
+        for _ in range(2):
+            self.run_cli('--only', 'claude,opencode', '--opencode-version', '2')
+            self.assertFalse(self.layout.config('opencode').exists())
+
+    def test_audit_and_install_check_active_fallback_without_guidance(self):
+        fixtures.put(self.layout.claude / 'CLAUDE.md', 'Always run using-superpowers.\n')
+        args = ['--only', 'opencode', '--no-workflow-guidance']
+        self.assertEqual(self.run_cli(*args, '--audit'), 1)
+        with self.assertRaisesRegex(lite.SetupError, 'bootstrap'):
+            self.run_cli(*args)
+        self.assertEqual(self.run_cli(*args, '--audit', '--opencode-version', '2.0.16'), 0)
+        with patch.dict(os.environ, {'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT': '1'}):
+            self.assertEqual(self.run_cli(*args, '--audit'), 0)
+        fixtures.put(self.layout.opencode / 'AGENTS.md', 'Existing rules\n')
+        self.assertEqual(self.run_cli(*args, '--audit'), 0)
+        fallback = self.layout.claude / 'CLAUDE.md'
+        fixtures.put(self.layout.config('opencode'), json.dumps({'instructions': [fallback.as_posix()]}))
+        self.assertEqual(self.run_cli(*args, '--audit'), 1)
 
     def test_fallback_not_added_when_previously_shadowed_or_disabled_or_early_v2(self):
         fixtures.put(self.layout.claude / 'CLAUDE.md', '# Claude\n')
