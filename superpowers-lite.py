@@ -266,21 +266,29 @@ def detected(layout):
 
 
 def opencode_version(override):
-    if override:
-        return int(override)
+    if override in ('1', '2'):
+        return (int(override),)
+    if override is not None:
+        if not re.fullmatch(r'[12]\.\d+\.\d+', override):
+            raise SetupError('Use --opencode-version 1, 2, or a full version such as 2.3.1.')
+        return checked_opencode_version(override)
     exe = shutil.which('opencode')
     if exe:
         try:
             result = subprocess.run([exe, '--version'], capture_output=True, text=True, timeout=15)
-            match = re.search(r'\b([12])\.(\d+)\.(\d+)\b', result.stdout)
+            match = re.search(r'\bv?([12]\.\d+\.\d+)\b', result.stdout)
             if match and result.returncode == 0:
-                version = tuple(map(int, match.groups()))
-                if version < ((1, 18, 30) if version[0] == 1 else (2, 0, 4)):
-                    raise SetupError('OpenCode needs >=1.18.30 or >=2.0.4 for the tested manual-entry contract.')
-                return version[0]
+                return checked_opencode_version(match[1])
         except (OSError, subprocess.TimeoutExpired):
             pass
     raise SetupError('Cannot detect OpenCode version. Specify --opencode-version 1 or 2.')
+
+
+def checked_opencode_version(text):
+    version = tuple(map(int, text.split('.')))
+    if version < ((1, 18, 30) if version[0] == 1 else (2, 0, 4)):
+        raise SetupError('OpenCode needs >=1.18.30 or >=2.0.4 for the tested manual-entry contract.')
+    return version
 
 
 def extract_archive(data, destination):
@@ -1138,7 +1146,8 @@ def prepare(args, layout, temp):
         if destination.exists() and fingerprint(destination) != digest:
             raise SetupError(f'Private library was modified: {destination}')
         plan.add(destination, bundle, 'private upstream library, original paths preserved')
-        major = opencode_version(args.opencode_version) if 'opencode' in selected else None
+        version = opencode_version(args.opencode_version) if 'opencode' in selected else None
+        major = version[0] if version else None
     edits = {}
     def config(path):
         key = str(path.absolute())
@@ -1214,15 +1223,21 @@ def prepare(args, layout, temp):
             entries[name] = {'path': str(path.absolute()), 'digest': fingerprint(stage), 'upstream_name': skill}
         if harness == 'opencode':
             edit = config(layout.config(harness))
-            # A new V1 AGENTS.md would suppress existing Claude global rules.
-            # Keep that previously active fallback as a reversible explicit input.
-            # OpenCode V1 uses this fixed fallback, not CLAUDE_CONFIG_DIR.
+            # V1 and V2 since 2.3.1 fall back to this fixed path when there
+            # is no global AGENTS.md. A major-only override targets current V2.
+            supports_fallback = major == 1 or version == (2,) or version >= (2, 3, 1)
             fallback = layout.home / '.claude' / 'CLAUDE.md'
             agents = layout.opencode / 'AGENTS.md'
             previously_absent = instruction_edit(agents).original is None
-            still_owned_file = prior.get('instruction', {}).get('created', False) if prior.get('instruction') else False
-            preserve_fallback = (previously_absent or (still_owned_file and tuning.get('claude_instruction_fallback', False)))
-            if (guidance and major == 1 and preserve_fallback and fallback.is_file()
+            still_owned_file = (prior.get('instruction') or {}).get('created', False)
+            # Include upgrades from Lite versions that didn't know about
+            # the V2 fallback. Don't import a Lite-only Claude reminder.
+            claude_record = old['harnesses'].get('claude', {}).get('instruction')
+            lite_only = (claude_record and claude_record['created'] and Path(claude_record['path']) == fallback
+                         and fallback.is_file()
+                         and hashlib.sha256(fallback.read_bytes().strip()).hexdigest() == claude_record['digest'])
+            if (guidance and supports_fallback and (previously_absent or still_owned_file)
+                    and fallback.is_file() and not lite_only
                     and not any(os.environ.get(k, '').lower() in ('1', 'true') for k in
                                 ('OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT'))):
                 if re.search(r'using-superpowers|superpowers-codex\s+bootstrap|<superpowers', OLD_BLOCK_RE.sub('', read(fallback)), re.I):
@@ -1259,16 +1274,20 @@ def prepare(args, layout, temp):
             if args.codex_subagent_effort:
                 tuning['effort'] = args.codex_subagent_effort
             if tuning.get('enable_multi_agent'):
-                edit.table(['features'])
-                edit.put(['features', 'multi_agent'], True)
+                # Recent Codex versions warn on this legacy V1 switch. Only
+                # override it when the user actually has it configured.
+                if get_at(edit.data, ['features', 'multi_agent'])[0]:
+                    edit.put(['features', 'multi_agent'], True)
                 edit.table(['agents'])
                 edit.put(['agents', 'enabled'], True)
             for flag, key in [('model', 'default_subagent_model'), ('effort', 'default_subagent_reasoning_effort')]:
                 if flag in tuning:
                     edit.table(['agents'])
                     edit.put(['agents', key], tuning[flag])
-            if any(get_at(edit.data, p) == (True, False) for p in (['features', 'multi_agent'], ['agents', 'enabled'])):
-                warn('Codex multi-agent is disabled; use --enable-codex-multi-agent to change that preference.')
+            if get_at(edit.data, ['agents', 'enabled']) == (True, False):
+                warn('Codex agents.enabled is false. Use --enable-codex-multi-agent to change that preference.')
+            elif get_at(edit.data, ['features', 'multi_agent']) == (True, False):
+                warn('The legacy Codex multi-agent fallback is disabled in features.multi_agent.')
         state['harnesses'][harness] = {'entries': entries, 'bundle': digest, 'provenance': provenance, 'tuning': tuning,
                                       'opencode_major': major if harness == 'opencode' else None, 'configs': {},
                                       'instruction': instruction_record}
@@ -1478,7 +1497,7 @@ def parser():
     ap.add_argument('--only', help=','.join(HARNESSES) + '; explicit selection also works before a CLI exists')
     ap.add_argument('--home', help='isolated install home; ignores harness path environment overrides')
     ap.add_argument('--opencode-config', help='explicit effective OpenCode config file')
-    ap.add_argument('--opencode-version', choices=['1', '2'], help='override detection; supports v1>=1.18.30 or v2>=2.0.4')
+    ap.add_argument('--opencode-version', help='override detection with 1, 2 (current), or a full version (v1>=1.18.30 or v2>=2.0.4)')
     ap.add_argument('--no-opencode-v1', dest='opencode_version', action='store_const', const='2', help='legacy alias for --opencode-version 2')
     ap.add_argument('--enable-codex-multi-agent', action='store_true', help='explicitly enable global Codex multi-agent settings')
     ap.add_argument('--codex-subagent-model', help='explicit global model default, restored on uninstall')

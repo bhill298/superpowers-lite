@@ -24,13 +24,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lite_test_support import lite
 
 BASE = Path(__file__).resolve().parents[1]
-REPORT = BASE / '.superpowers-review' / 'v2-native-results.json'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=BASE / '.superpowers-review' / 'upstream')
+    parser.add_argument('--output', type=Path, default=BASE / '.superpowers-review')
     args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
     reports = {}
     with tempfile.TemporaryDirectory(prefix='lite-native-') as temporary:
         root = Path(temporary)
@@ -44,7 +45,8 @@ def main():
         (home / '.codex' / 'AGENTS.override.md').write_text('FIXTURE_CODEX_OVERRIDE_RULE\n', encoding='utf-8')
         with contextlib.redirect_stdout(io.StringIO()):
             lite.main(['--home', str(home), '--source', str(args.source.resolve()),
-                       '--only', 'codex,opencode,claude', '--opencode-version', '1'])
+                       '--only', 'codex,opencode,claude', '--opencode-version', '1',
+                       '--enable-codex-multi-agent', '--codex-subagent-effort', 'high'])
         layout = lite.Layout(str(home))
         env = os.environ.copy()
         for key in ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION', lite.ENV_VAR]:
@@ -80,7 +82,7 @@ def main():
                 ours = [s for s in reply['result']['data'][0]['skills'] if s['name'].startswith('superpowers-')]
                 assert len(ours) == 3 and not reply['result']['data'][0]['errors'], reply
                 reports['codex_discovery'] = {'count': len(ours), 'scope': sorted(set(s['scope'] for s in ours))}
-                (BASE / '.superpowers-review' / 'v2-codex-skills.json').write_text(json.dumps(reply, indent=2))
+                (args.output / 'v2-codex-skills.json').write_text(json.dumps(reply, indent=2))
             finally:
                 proc.stdin.close()
                 try:
@@ -90,13 +92,14 @@ def main():
                     proc.wait(timeout=10)
             for name, prompt in [('ordinary', 'Explain a basic function.'), ('explicit', '$superpowers-brainstorming design a widget')]:
                 output = run([codex, 'debug', 'prompt-input', prompt])
-                (BASE / '.superpowers-review' / ('v2-codex-' + name + '.json')).write_text(output, encoding='utf-8')
+                (args.output / ('v2-codex-' + name + '.json')).write_text(output, encoding='utf-8')
                 # The user message itself names the skill in the explicit case;
                 # test the wrapper marker to establish actual content loading.
                 included = f'<!-- superpowers-lite:{lite.VERSION}:codex:' in output
                 reports['codex_debug_' + name + '_entry_loaded'] = included
                 if name == 'ordinary':
                     assert not included, 'Manual skill leaked into ordinary prompt'
+                    assert 'superpowers-brainstorming' not in output, 'Codex advertised a manual skill'
                     assert 'Superpowers Lite: explicitly started workflows' in output, 'Global workflow reminder was not loaded'
                     assert 'FIXTURE_CODEX_OVERRIDE_RULE' in output and 'FIXTURE_SHADOWED_CODEX_RULE' not in output
                     reports['codex_global_guidance'] = True
@@ -125,7 +128,16 @@ def main():
                 seen.append(ours)
             assert seen[0] == seen[1] == seen[2]
             reports['opencode_discovery'] = {'count': len(seen[0]), 'stable_runs': 3, 'duplicate_claude_agents_roots': False}
+        else:
+            reports['opencode'] = 'not installed'
 
+        claude = shutil.which('claude.exe' if os.name == 'nt' else 'claude')
+        if not claude and os.name == 'nt':
+            candidate = Path(os.environ.get('APPDATA', '')) / 'npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe'
+            claude = str(candidate) if candidate.is_file() else None
+        if not claude:
+            reports['claude'] = 'not installed'
+        if codex or opencode or claude:
             captured = []
             class MockModel(http.server.BaseHTTPRequestHandler):
                 def log_message(self, *args):
@@ -179,24 +191,25 @@ def main():
                     self.wfile.write(data)
             mock = http.server.ThreadingHTTPServer(('127.0.0.1', 0), MockModel)
             threading.Thread(target=mock.serve_forever, daemon=True).start()
-            cfg = json.loads(layout.config('opencode').read_text())
-            cfg.update({'model': 'openai/gpt-4.1', 'provider': {'openai': {'options': {'baseURL': f'http://127.0.0.1:{mock.server_port}/v1', 'apiKey': 'local-fixture-only'}}}})
-            layout.config('opencode').write_text(json.dumps(cfg))
             try:
-                output = run([opencode, '--pure', 'run', '--command', 'superpowers-brainstorming', 'design a widget'], timeout=60)
-                assert captured, 'No request reached the local mock provider'
-                raw = json.dumps(captured[-1]['body'])
-                assert f'<!-- superpowers-lite:{lite.VERSION}:opencode:' in raw, 'Explicit slash command did not expand the wrapper'
-                assert 'Superpowers Lite: explicitly started workflows' in raw, 'OpenCode global reminder was not loaded'
-                assert 'FIXTURE_EXISTING_CLAUDE_RULE' in raw, 'Existing V1 Claude instruction fallback was lost'
-                # Body appears in the explicit user prompt, but should not be
-                # advertised as an available skill in system/tool instructions.
-                body = captured[-1]['body']
-                inputs = body.get('input', [])
-                system = json.dumps([x for x in inputs if isinstance(x, dict) and x.get('role') in ('system', 'developer')])
-                tools = json.dumps(body.get('tools', []))
-                assert 'superpowers-brainstorming' not in system + tools, 'Manual-only skill was advertised to the model'
-                reports['opencode_explicit_command'] = {'expanded_despite_skill_deny': True, 'not_advertised_to_model': True, 'global_guidance_loaded': True, 'existing_claude_rules_preserved': True, 'provider': 'localhost mock only'}
+                if opencode:
+                    cfg = json.loads(layout.config('opencode').read_text())
+                    cfg.update({'model': 'openai/gpt-4.1', 'provider': {'openai': {'options': {'baseURL': f'http://127.0.0.1:{mock.server_port}/v1', 'apiKey': 'local-fixture-only'}}}})
+                    layout.config('opencode').write_text(json.dumps(cfg))
+                    output = run([opencode, '--pure', 'run', '--command', 'superpowers-brainstorming', 'design a widget'], timeout=60)
+                    assert captured, 'No request reached the local mock provider'
+                    raw = json.dumps(captured[-1]['body'])
+                    assert f'<!-- superpowers-lite:{lite.VERSION}:opencode:' in raw, 'Explicit slash command did not expand the wrapper'
+                    assert 'Superpowers Lite: explicitly started workflows' in raw, 'OpenCode global reminder was not loaded'
+                    assert 'FIXTURE_EXISTING_CLAUDE_RULE' in raw, 'Existing V1 Claude instruction fallback was lost'
+                    # Body appears in the explicit user prompt, but should not be
+                    # advertised as an available skill in system/tool instructions.
+                    body = captured[-1]['body']
+                    inputs = body.get('input', [])
+                    system = json.dumps([x for x in inputs if isinstance(x, dict) and x.get('role') in ('system', 'developer')])
+                    tools = json.dumps(body.get('tools', []))
+                    assert 'superpowers-brainstorming' not in system + tools, 'Manual-only skill was advertised to the model'
+                    reports['opencode_explicit_command'] = {'expanded_despite_skill_deny': True, 'not_advertised_to_model': True, 'global_guidance_loaded': True, 'existing_claude_rules_preserved': True, 'provider': 'localhost mock only'}
                 if codex:
                     captured.clear()
                     endpoint = f'http://127.0.0.1:{mock.server_port}/v1'
@@ -209,8 +222,7 @@ def main():
                     raw = json.dumps(captured[-1]['body'])
                     assert f'<!-- superpowers-lite:{lite.VERSION}:codex:' in raw, 'Codex explicit entry was not injected'
                     reports['codex_explicit_invocation'] = {'entry_injected': True, 'provider': 'localhost mock only'}
-                claude = Path(os.environ.get('APPDATA', '')) / 'npm' / 'node_modules' / '@anthropic-ai' / 'claude-code' / 'bin' / 'claude.exe'
-                if os.name == 'nt' and claude.is_file():
+                if claude:
                     env.update({'ANTHROPIC_BASE_URL': f'http://127.0.0.1:{mock.server_port}', 'ANTHROPIC_API_KEY': 'local-fixture-only',
                                 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'DISABLE_AUTOUPDATER': '1'})
                     env.pop('ANTHROPIC_AUTH_TOKEN', None)
@@ -233,10 +245,7 @@ def main():
             finally:
                 mock.shutdown()
                 mock.server_close()
-        else:
-            reports['opencode'] = 'not installed'
-    REPORT.parent.mkdir(exist_ok=True)
-    REPORT.write_text(json.dumps(reports, indent=2), encoding='utf-8')
+    (args.output / 'v2-native-results.json').write_text(json.dumps(reports, indent=2), encoding='utf-8')
     print(json.dumps(reports, indent=2))
 
 

@@ -11,7 +11,9 @@ python .\superpowers-lite.py --only codex,opencode,claude,pi,antigravity --dry-r
 python .\superpowers-lite.py --only codex,opencode,claude,pi,antigravity
 ```
 
-Omitting `--only` selects harnesses found on PATH or with an existing configuration directory. Explicit `--only` also works before the harness is installed. OpenCode's major version is detected from its CLI; use `--opencode-version 1` or `2` when detection is unavailable. The adapters target v1 >=1.18.30 and v2 >=2.0.4; the exact native versions tested are listed below. Version overrides are your assertion about the target installation.
+Omitting `--only` selects harnesses found on PATH or with an existing configuration directory. Explicit `--only` also works before the harness is installed.
+
+Lite detects OpenCode's version from the CLI. It supports v1 starting at 1.18.30 and v2 starting at 2.0.4. If detection is unavailable, use `--opencode-version 1` or `--opencode-version 2` for the current behavior of that major version. For older v2 installs, give the full version (for example, `--opencode-version 2.0.16`) so Lite knows whether to preserve Claude's instruction fallback.
 
 Restart affected harness sessions after installation. The default entry points are:
 
@@ -68,7 +70,9 @@ To upgrade, rerun the installer with your desired harnesses and `--skills` selec
 
 The block is enclosed by `<!-- superpowers-lite:workflow-<harness>:begin -->` and the matching `:end -->` marker. Ownership is recorded in the manifest. Updates replace only an unchanged owned block; uninstall removes it and removes an installer-created file only if nothing else remains. Existing user text, UTF-8 BOMs, and line endings outside the block are preserved. Edited, missing, malformed, duplicate, or unowned blocks stop replacement rather than silently overwriting instructions. Symlinks are retained and their resolved targets tracked; retargeting a managed file requires reconciliation. Project instruction files are not edited.
 
-Creating OpenCode v1's global `AGENTS.md` would hide an existing global Claude instruction fallback. When that fallback was active, Lite preserves it as a reversible `instructions` entry in the OpenCode config. OpenCode v2 does not use that fallback. If Codex's override selection changes, rerun the installer to move its owned block to the effective file.
+OpenCode v1 and [v2 starting at 2.3.1](https://github.com/anomalyco/opencode/pull/64474) read `~/.claude/CLAUDE.md` when there's no global `AGENTS.md`. When Lite creates `AGENTS.md`, it keeps those existing rules available by adding the Claude file to OpenCode's `instructions` list. Uninstall removes the added setting. Lite skips this step if the fallback is disabled or the Claude file contains only Lite's reminder.
+
+If Codex's override selection changes, rerun the installer to move its owned block to the effective file.
 
 To remove or disable the reminder while retaining manual skills:
 
@@ -121,7 +125,7 @@ python superpowers-lite.py --only codex --codex-subagent-effort high
 python superpowers-lite.py --only codex --codex-subagent-model <supported-model>
 ```
 
-Effort works independently of model. These preferences persist across Lite updates and restore previous values on uninstall when still unchanged. To relinquish owned tuning, uninstall Codex's Lite entries and reinstall without those flags. Model availability and spawn argument schemas remain harness-specific.
+Effort works independently of model. The multi-agent flag sets `agents.enabled` and only changes the older `features.multi_agent` switch if it's already configured. These preferences persist across Lite updates and restore previous values on uninstall when still unchanged. To relinquish owned tuning, uninstall Codex's Lite entries and reinstall without those flags. Model availability and spawn argument schemas depend on the harness.
 
 ## Pi and optional subagents
 
@@ -216,11 +220,11 @@ The v2 API can return a catalog before plugin activation finishes; its smoke tes
 
 Baseline real GPT-5.6-Luna checks are documented in [tests/LUNA_EVALUATION.md](tests/LUNA_EVALUATION.md). All 13 Codex entries delivered their complete private skill bodies; 12 of 13 first-milestone trials passed. One reviewer-dispatch trial failed on model override selection and passed a separate diagnostic with explicit model inheritance. A complete TDD task passed. A longer SDD task produced verified code and completed reviews but skipped its final skill handoff and workspace cleanup. The opt-in `tests/live_skill_checks.py` runner uses disposable projects and temporary homes, consumes authenticated model usage, and records tool traces for manual grading. These results do not establish OpenCode or Claude live-model reliability.
 
-Version 2.1 reminder checks: 90 portable tests passed on WSL Linux; Windows passed with four file-symlink privilege skips. Native mock-provider checks confirmed global reminder loading in Codex, OpenCode v1, and Claude, including Codex override precedence and preservation of OpenCode's existing Claude fallback. A live Luna control remained manual-only; an SDD rerun with explicit model inheritance loaded the finishing skill, cleaned up, and presented the prescribed choices. This is one successful controlled trial, not a reliability estimate; see the evaluation report for the stopped wrong-model attempt and remaining limitations. OpenCode v2 reminder loading has not been rerun natively; its local binary fixture was unavailable.
+Version 2.1 reminder checks: 90 portable tests passed on WSL Linux; Windows passed with four file-symlink privilege skips. Native mock-provider checks confirmed global reminder loading in Codex, OpenCode v1, and Claude, including Codex override precedence and preservation of OpenCode's existing Claude fallback. A live Luna control remained manual-only; an SDD rerun with explicit model inheritance loaded the finishing skill, cleaned up, and presented the prescribed choices. This is one successful controlled trial, not a reliability estimate; see the evaluation report for the stopped wrong-model attempt and remaining limitations. The OpenCode v2 fixture was unavailable for that run.
 
 Run the portable regression suite with `python -m unittest discover -s tests -v`. It generates its own temporary source fixtures and requires no downloads or installed harnesses. Native file-symlink tests skip on Windows when the process lacks symlink privileges; run the suite on Linux/WSL to exercise them.
 
-The optional native checks use an upstream checkout at `.superpowers-review/upstream`. You can pass `--source <checkout>` to `tests/native_harness_checks.py`. The separate `tests/v2_native_check.py` also needs a Linux OpenCode executable at `.superpowers-review/opencode-v2-bin/opencode`. The fixtures and reports are untracked.
+The optional native checks use an upstream checkout at `.superpowers-review/upstream`. `tests/native_harness_checks.py` accepts `--source <checkout>` and `--output <directory>`. It runs the Codex, Claude and OpenCode v1 checks for the CLIs it finds. If your default OpenCode is v2, set `SUPERPOWERS_TEST_OPENCODE` to the v1 executable for this test. The separate `tests/v2_native_check.py` also needs a Linux OpenCode executable at `.superpowers-review/opencode-v2-bin/opencode`. The fixtures and reports are untracked.
 
 The helper check downloads the pinned archive, installs it in a temporary home and runs the plan helpers in a disposable Git repository. Run the command for your platform.
 
