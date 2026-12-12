@@ -65,14 +65,14 @@ To upgrade, rerun the installer with your desired harnesses and `--skills` selec
 | Codex | `$CODEX_HOME/AGENTS.md`, or the existing nonempty `AGENTS.override.md` when that takes precedence |
 | OpenCode | `$OPENCODE_CONFIG_DIR/AGENTS.md`, normally `~/.config/opencode/AGENTS.md` |
 | Claude Code | `$CLAUDE_CONFIG_DIR/CLAUDE.md`, normally `~/.claude/CLAUDE.md` |
-| Pi | First existing file in `$PI_CODING_AGENT_DIR`: `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`; creates `AGENTS.md` if none exists |
+| Pi | First existing file in `$PI_CODING_AGENT_DIR` in the order `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`. Creates `AGENTS.md` if none exists. |
 | Antigravity CLI | `~/.gemini/config/AGENTS.md` |
 
 The block is enclosed by `<!-- superpowers-lite:workflow-<harness>:begin -->` and the matching `:end -->` marker. Ownership is recorded in the manifest. Updates replace only an unchanged owned block; uninstall removes it and removes an installer-created file only if nothing else remains. Existing user text, UTF-8 BOMs, and line endings outside the block are preserved. Edited, missing, malformed, duplicate, or unowned blocks stop replacement rather than silently overwriting instructions. Symlinks are retained and their resolved targets tracked; retargeting a managed file requires reconciliation. Project instruction files are not edited.
 
 OpenCode v1 and [v2 starting at 2.3.1](https://github.com/anomalyco/opencode/pull/64474) read `~/.claude/CLAUDE.md` when there's no global `AGENTS.md`. When Lite creates `AGENTS.md`, it keeps those existing rules available by adding the Claude file to OpenCode's `instructions` list. Uninstall removes the added setting. Lite skips this step if the fallback is disabled or the Claude file contains only Lite's reminder.
 
-If Codex's override selection changes, rerun the installer to move its owned block to the effective file.
+If you add an override file for Codex or Pi, rerun the installer to move the reminder. Pi uses an existing override even if it's empty. [Pi added overrides in 0.84.0](https://github.com/earendil-works/pi/releases/tag/v0.84.0). If you use an older Pi, keep the override out of its agent directory so Lite and Pi pick the same file.
 
 To remove or disable the reminder while retaining manual skills:
 
@@ -129,9 +129,9 @@ Effort works independently of model. The multi-agent flag sets `agents.enabled` 
 
 ## Pi and optional subagents
 
-Install only the Pi adapter with `python superpowers-lite.py --only pi`, then restart Pi or run `/reload`. Invoke entries with `/skill:superpowers-brainstorming <task>` and the other names in the table above. Support is verified against Pi 0.79.9. Pi's `enableSkillCommands: false` hides interactive command discovery but still permits a manually typed `/skill:<name>`. Lite leaves this preference and other Pi settings unchanged. After adding Pi, use installer 2.2 or newer for updates/uninstall; earlier versions do not recognize Pi ownership records.
+Install only the Pi adapter with `python superpowers-lite.py --only pi`, then restart Pi or run `/reload`. Invoke entries with `/skill:superpowers-brainstorming <task>` and the other names in the table above. On Pi 0.79.9 and 1.10.0, `enableSkillCommands: false` hides interactive command discovery but still permits a manually typed `/skill:<name>`. Lite leaves this preference and other Pi settings unchanged. Use Lite 2.2 or newer to manage Pi entries. If Lite placed the reminder in `AGENTS.override.md`, use 2.3.1 or newer for updates and uninstall.
 
-Pi 0.79.9 has no built-in subagent tool. An installed extension can supply one, such as Pi's [reference subagent extension](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/examples/extensions/subagent). Lite leaves extensions, roles and model settings up to you. Check that your extension has the tools and roles the workflow needs.
+Neither tested Pi version has a built-in subagent tool. An installed extension can supply one, such as Pi's [reference subagent extension](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/examples/extensions/subagent). Lite leaves extensions, roles and model settings up to you. Check that your extension has the tools and roles the workflow needs.
 
 Without a subagent tool, upstream's `executing-plans` allows an inline implementation and a separate self-review, which the agent should disclose. If you ask for an independent review or the workflow requires one, Lite tells the agent to stop and explain what's missing.
 
