@@ -99,6 +99,16 @@ class InstructionTests(unittest.TestCase):
         self.run_cli('--only', 'codex', '--workflow-guidance')
         self.assertIn('workflow-codex:begin', path.read_text())
 
+    def test_deleted_instruction_file_is_not_silently_recreated(self):
+        self.run_cli('--only', 'codex')
+        path = self.layout.codex / 'AGENTS.md'
+        path.unlink()
+        with self.assertRaisesRegex(lite.SetupError, 'Missing owned workflow block'):
+            self.run_cli('--only', 'codex')
+        self.assertFalse(path.exists())
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertFalse(path.exists())
+
     def test_codex_effective_override_and_path_change(self):
         normal = self.layout.codex / 'AGENTS.md'
         override = self.layout.codex / 'AGENTS.override.md'
@@ -129,6 +139,16 @@ class InstructionTests(unittest.TestCase):
         path.write_bytes(path.read_bytes() + b'Always load using-superpowers.\n')
         with self.assertRaisesRegex(lite.SetupError, 'bootstrap/plugin'):
             self.run_cli('--only', 'codex')
+
+    def test_legacy_cleanup_never_spans_mismatched_markers(self):
+        path = self.layout.codex / 'AGENTS.md'
+        original = (b'# User\r\n<!-- superpowers-lite:codex:begin -->\r\nKeep this text.\r\n'
+                    b'<!-- superpowers-lite:claude:end -->\r\n')
+        path.parent.mkdir(parents=True)
+        path.write_bytes(original)
+        self.run_cli('--only', 'codex')
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertEqual(path.read_bytes(), original)
 
     def test_old_schema_upgrade_and_owned_file_removal(self):
         self.run_cli()

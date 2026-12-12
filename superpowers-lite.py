@@ -40,7 +40,9 @@ MARKER = '.superpowers-lite.json'
 ENV_VAR = 'OPENCODE_DISABLE_CLAUDE_CODE_SKILLS'
 HARNESSES = ('codex', 'opencode', 'claude', 'pi', 'antigravity')
 NAME_RE = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*\Z')
-OLD_BLOCK_RE = re.compile(r'\n?<!-- superpowers-lite:\w+:begin -->.*?<!-- superpowers-lite:\w+:end -->\n?', re.S)
+OLD_BLOCK_RE = re.compile(
+    r'\r?\n?<!-- superpowers-lite:(\w+):begin -->(?:(?!<!-- superpowers-lite:).)*'
+    r'<!-- superpowers-lite:\1:end -->\r?\n?', re.S)
 UNSPECIFIED = object()
 WORKFLOW_GUIDANCE = '''## Superpowers Lite: explicitly started workflows
 
@@ -318,7 +320,7 @@ def fetch_source(ref, local, temporary):
     if local:
         root = Path(local).expanduser().resolve()
         commit = None
-        if (root / '.git').exists():
+        if (root / '.git').exists() and shutil.which('git'):
             result = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True)
             if result.returncode == 0:
                 commit = result.stdout.strip()
@@ -579,7 +581,7 @@ class InstructionEdit:
                 raise SetupError(f'Unowned workflow block: {logical_path}; reconcile it before installing.')
             if hashlib.sha256(self.data[start:stop]).hexdigest() != record['digest']:
                 raise SetupError(f'User-modified workflow block: {logical_path}; preserve edits before updating/uninstalling.')
-        elif record and self.original is not None:
+        elif record and (enabled or self.original is not None):
             raise SetupError(f'Missing owned workflow block: {logical_path}; reconcile it before updating/uninstalling.')
         if record:
             self.created = self.created or record['created']
@@ -663,7 +665,7 @@ class Plan:
             raise SetupError(f'Overlapping planned writes: {path}')
         before = fingerprint(path)
         if expected is not UNSPECIFIED and before != expected:
-            raise SetupError(f'Changed since reading configuration: {path}')
+            raise SetupError(f'Changed since reading: {path}')
         if isinstance(content, bytes) and path.is_file() and not linked(path) and path.read_bytes() == content:
             return
         if content is None and before is None:
@@ -862,6 +864,8 @@ def load_manifest(layout):
         for path, config in record['configs'].items():
             if not Path(path).is_absolute() or not isinstance(config, dict) or not isinstance(config.get('ops'), list):
                 raise SetupError('Invalid configuration ownership record')
+            if 'target' in config and (not isinstance(config['target'], str) or not Path(config['target']).is_absolute()):
+                raise SetupError('Invalid configuration ownership target')
             for op in config['ops']:
                 if isinstance(op, dict) and op.get('kind') == 'order':
                     if (not isinstance(op.get('path'), list) or not op['path']
@@ -947,10 +951,6 @@ def plugin_conflicts(layout, harnesses):
             for sub in ('plugins', 'plugin'):
                 if (directory / sub).is_dir():
                     issues.extend(str(p) for p in (directory / sub).iterdir() if 'superpowers' in p.name.lower())
-            for name in ('superpowers', 'using-superpowers'):
-                path = directory / 'skills' / name
-                if exists(path) and not owned_marker(path):
-                    issues.append(f'{path}: full bootstrap remains discoverable')
     for path in dict.fromkeys(configs):
         if not path.is_file():
             continue
@@ -976,14 +976,11 @@ def plugin_conflicts(layout, harnesses):
         path = layout.codex / 'hooks.json'
         if path.is_file() and 'superpowers' in read(path).lower():
             issues.append(str(path))
-    for path in (layout.home / '.agents' / 'skills' / 'superpowers', layout.opencode / 'skills' / 'superpowers'):
-        if exists(path) and not owned_marker(path):
-            issues.append(f'{path}: full library remains discoverable')
-    if 'pi' in harnesses:
-        for root in [layout.pi / 'skills'] + [p / '.pi' / 'skills' for p in projects]:
-            for name in ('superpowers', 'using-superpowers'):
-                if exists(root / name):
-                    issues.append(f'{root / name}: full bootstrap remains discoverable')
+    for root in {p for harness in harnesses for p in skill_roots(layout, harness)}:
+        for name in ('superpowers', 'using-superpowers'):
+            path = root / name
+            if exists(path) and not owned_marker(path):
+                issues.append(f'{path}: full bootstrap remains discoverable')
     instructions = []
     if 'codex' in harnesses:
         instructions += [layout.codex / n for n in ('AGENTS.md', 'AGENTS.override.md')]
@@ -1027,16 +1024,19 @@ def cleanup_old_instructions(layout, harnesses, plan, instruction_edit):
     for path in paths:
         if path.is_file():
             edit = instruction_edit(path)
-            edit.data = re.sub(OLD_BLOCK_RE.pattern.encode(), b'\n', edit.data, flags=re.S)
+            newline = b'\r\n' if b'\r\n' in edit.data else b'\n'
+            edit.data = re.sub(OLD_BLOCK_RE.pattern.encode(), newline, edit.data, flags=re.S)
     if 'opencode' in harnesses:
-        pattern = re.compile(r'\# superpowers-lite:env:begin.*?\# superpowers-lite:env:end\r?\n?', re.S)
+        pattern = re.compile(rb'^# superpowers-lite:env:begin\r?\n.*?^# superpowers-lite:env:end(?:\r?\n|$)', re.M | re.S)
         for name in ('.profile', '.bashrc', '.zshenv', '.zshrc'):
             path = layout.home / name
             if path.is_file():
-                old = read(path)
-                new = pattern.sub('', old)
+                before = fingerprint(path.resolve())
+                old = path.read_bytes()
+                body = old.removeprefix(b'\xef\xbb\xbf')
+                new = old[:len(old) - len(body)] + pattern.sub(b'', body)
                 if new != old:
-                    plan.add(path.resolve(), new.encode('utf-8'), 'remove owned environment block')
+                    plan.add(path.resolve(), new, 'remove owned environment block', expected=before)
         fish = layout.home / '.config' / 'fish' / 'conf.d' / 'superpowers-lite.fish'
         if fish.is_file() and read(fish).strip() == f'set -gx {ENV_VAR} 1':
             plan.add(fish, None, 'remove owned environment file')
@@ -1067,7 +1067,7 @@ def pi_skill_files(root, root_files=True, seen=None):
             yield path
 
 
-def check_collision(layout, harness, name, target, removed):
+def skill_roots(layout, harness):
     projects = [] if layout.isolated else [Path.cwd(), *Path.cwd().parents]
     if harness == 'codex':
         roots = [layout.home / '.agents' / 'skills', layout.codex / 'skills']
@@ -1083,16 +1083,22 @@ def check_collision(layout, harness, name, target, removed):
     else:
         roots = [layout.home / '.agents' / 'skills', layout.claude / 'skills', layout.opencode / 'skills']
         roots += [p / sub / 'skills' for p in projects for sub in ('.agents', '.claude', '.opencode')]
-    candidates = [root / name for root in dict.fromkeys(roots)]
+        roots += [layout.opencode / 'skill'] + [p / '.opencode/skill' for p in projects]
+    return list(dict.fromkeys(roots))
+
+
+def check_collision(layout, harness, name, target, removed):
+    roots = skill_roots(layout, harness)
+    candidates = [root / name for root in roots]
     if harness == 'claude':
-        candidates += [p / 'commands' / (name + '.md') for p in [layout.claude] + [p / '.claude' for p in projects]]
+        candidates += [root.parent / 'commands' / (name + '.md') for root in roots]
     if harness in ('opencode', 'pi'):
-        candidates += [root / (name + '.md') for root in dict.fromkeys(roots)]
+        candidates += [root / (name + '.md') for root in roots]
     if harness == 'pi':
         root_skill = layout.pi / 'skills' / 'SKILL.md'
         if root_skill.is_file():
             raise SetupError(f'Pi skill root {root_skill} prevents discovery of nested Lite entries; move it to its own skill directory.')
-        for root in dict.fromkeys(roots):
+        for root in roots:
             for path in pi_skill_files(root, root.parent.name != '.agents'):
                 if path.parent == target or path.parent in removed:
                     continue
@@ -1109,6 +1115,7 @@ def check_collision(layout, harness, name, target, removed):
 
 
 def prepare(args, layout, temp):
+    manifest_before = fingerprint(layout.manifest)
     old = load_manifest(layout)
     state = copy.deepcopy(old)
     selected = set(args.only.split(',')) if args.only else (set(old['harnesses']) if args.uninstall else detected(layout))
@@ -1143,9 +1150,10 @@ def prepare(args, layout, temp):
             raise SetupError('Unknown skill or invalid final name (1–64 lowercase kebab-case characters). Available: ' + ', '.join(available))
         wanted = list(dict.fromkeys(wanted))
         destination = layout.store / 'bundles' / digest
-        if destination.exists() and fingerprint(destination) != digest:
+        library_before = fingerprint(destination)
+        if library_before not in (None, digest):
             raise SetupError(f'Private library was modified: {destination}')
-        plan.add(destination, bundle, 'private upstream library, original paths preserved')
+        plan.add(destination, bundle, 'private upstream library, original paths preserved', expected=library_before)
         version = opencode_version(args.opencode_version) if 'opencode' in selected else None
         major = version[0] if version else None
     edits = {}
@@ -1180,7 +1188,7 @@ def prepare(args, layout, temp):
         owned_instruction = prior.get('instruction')
         if owned_instruction:
             original_path = Path(owned_instruction['path'])
-            if str(original_path.resolve()) != owned_instruction['target']:
+            if original_path.resolve() != Path(owned_instruction['target']):
                 raise SetupError(f'Instruction link target changed: {original_path}; restore the original target before updating/uninstalling.')
             if original_path != target:
                 instruction_edit(original_path).update(harness, original_path, owned_instruction, False)
@@ -1188,14 +1196,18 @@ def prepare(args, layout, temp):
         instruction_record = (instruction_edit(target).update(harness, target, owned_instruction, True)
                               if target is not None else None)
         for path, record in prior.get('configs', {}).items():
+            if 'target' in record and Path(path).resolve() != Path(record['target']):
+                raise SetupError(f'Configuration link target changed: {path}. Restore the original target first.')
             config(Path(path)).release(record)
         next_names = [] if args.uninstall else [args.name_prefix + s for s in wanted]
+        entry_before = {}
         for name, record in prior.get('entries', {}).items():
             path = Path(record['path'])
-            if fingerprint(path) not in (None, record['digest']):
+            entry_before[name] = fingerprint(path)
+            if entry_before[name] not in (None, record['digest']):
                 raise SetupError(f'User-modified owned entry: {path}; preserve edits before replacement/uninstall.')
             if name not in next_names:
-                plan.add(path, None, f'remove obsolete {harness} entry')
+                plan.add(path, None, f'remove obsolete {harness} entry', expected=entry_before[name])
         if args.uninstall:
             state['harnesses'].pop(harness, None)
             continue
@@ -1210,7 +1222,7 @@ def prepare(args, layout, temp):
                 stage = temp / ('claude-' + name + '.md')
                 stage.write_bytes(content)
                 stage.chmod(0o600)
-                plan.add(path, content, 'manual command-format skill, no duplicate discovery root')
+                plan.add(path, content, 'manual command-format skill, no duplicate discovery root', expected=entry_before.get(name))
             else:
                 stage = temp / harness / name
                 stage.mkdir(parents=True)
@@ -1219,7 +1231,7 @@ def prepare(args, layout, temp):
                 if harness == 'codex':
                     (stage / 'agents').mkdir()
                     (stage / 'agents' / 'openai.yaml').write_text('policy:\n  allow_implicit_invocation: false\n', encoding='utf-8')
-                plan.add(path, stage, 'manual skill entry')
+                plan.add(path, stage, 'manual skill entry', expected=entry_before.get(name))
             entries[name] = {'path': str(path.absolute()), 'digest': fingerprint(stage), 'upstream_name': skill}
         if harness == 'opencode':
             edit = config(layout.config(harness))
@@ -1293,7 +1305,8 @@ def prepare(args, layout, temp):
                                       'instruction': instruction_record}
         for key, edit in edits.items():
             if edit.ops:
-                state['harnesses'][harness]['configs'][key] = {'ops': copy.deepcopy(edit.ops), 'created': edit.created}
+                state['harnesses'][harness]['configs'][key] = {
+                    'ops': copy.deepcopy(edit.ops), 'created': edit.created, 'target': str(edit.path.resolve())}
                 edit.ops.clear()
     for edit in instructions.values():
         result = edit.result()
@@ -1306,7 +1319,7 @@ def prepare(args, layout, temp):
             plan.add(edit.path, result, 'validated config and reversible owned settings', expected=edit.before)
     state['installer'] = VERSION
     state['schema'] = SCHEMA
-    plan.add(layout.manifest, json_bytes(state), 'per-harness ownership and exact source provenance')
+    plan.add(layout.manifest, json_bytes(state), 'per-harness ownership and exact source provenance', expected=manifest_before)
     if args.prune:
         used = {r['bundle'] for r in state['harnesses'].values()}
         bundles = layout.store / 'bundles'
@@ -1315,7 +1328,7 @@ def prepare(args, layout, temp):
                 if re.fullmatch('[a-f0-9]{64}', p.name) and p.name not in used:
                     if linked(p) or fingerprint(p) != p.name:
                         raise SetupError(f'Refusing to prune modified/unowned bundle: {p}')
-                    plan.add(p, None, 'prune unreferenced private library')
+                    plan.add(p, None, 'prune unreferenced private library', expected=p.name)
     return plan, state, selected
 
 
@@ -1522,6 +1535,10 @@ def main(argv=None):
             raise SetupError('--update-default-ref accepts only --dry-run; it does not modify installations.')
         update_default_ref(args.dry_run)
         return 0
+    for option in ('home', 'only', 'source', 'ref', 'opencode_config'):
+        value = getattr(args, option)
+        if value is not None and not value.strip():
+            raise SetupError(f'--{option.replace("_", "-")} cannot be empty.')
     if args.only:
         names = [x.strip() for x in args.only.split(',')]
         if not names or any(x not in HARNESSES for x in names):
