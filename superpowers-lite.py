@@ -30,7 +30,7 @@ if sys.version_info < (3, 11):
     raise SystemExit('Python 3.11 or newer is required for validated TOML configuration.')
 import tomllib
 
-VERSION = '2.3.0'
+VERSION = '2.3.1'
 SCHEMA = 3
 REPO = 'obra/superpowers'
 DEFAULT_REF = '522986dabe61efd8bee711a6ffe30df679cf6195'
@@ -257,7 +257,7 @@ class Layout:
         if harness == 'codex':
             return [self.codex / 'AGENTS.md', self.codex / 'AGENTS.override.md']
         if harness == 'pi':
-            return [self.pi / name for name in ('AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD')]
+            return [self.pi / name for name in ('AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD')]
         if harness == 'antigravity':
             return [self.antigravity / 'AGENTS.md', self.antigravity / 'GEMINI.md']
         return [self.claude / 'CLAUDE.md' if harness == 'claude' else self.opencode / 'AGENTS.md']
@@ -1184,7 +1184,7 @@ def prepare(args, layout, temp):
             # Pi loads the first existing file, including an empty file. Append
             # there so creating AGENTS.md does not hide an existing CLAUDE.md.
             target = next((p for p in layout.instruction_paths('pi')
-                           if instruction_edit(p).original is not None), target)
+                           if instruction_edit(p).original is not None), layout.pi / 'AGENTS.md')
         owned_instruction = prior.get('instruction')
         if owned_instruction:
             original_path = Path(owned_instruction['path'])

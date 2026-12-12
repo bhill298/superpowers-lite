@@ -39,8 +39,15 @@ def main():
         # This setting controls command discovery, not explicit expansion.
         settings.write_text('{"enableSkillCommands": false}\n', encoding='utf-8')
         argv = ['--home', str(home), '--source', str(args.source.resolve()), '--only', 'pi']
+        version = json.loads((package / 'package.json').read_bytes())['version']
+        override = layout.pi / 'AGENTS.override.md'
+        supports_override = tuple(map(int, version.split('.')[:2])) >= (0, 84)
         with contextlib.redirect_stdout(io.StringIO()):
             lite.main(argv)
+            if supports_override:
+                override.write_bytes(b'FIXTURE_PI_RULE_OVERRIDE\n')
+                lite.main(argv)
+                assert fallback.read_bytes() == original
         env = os.environ.copy()
         env.update({'HOME': str(home), 'USERPROFILE': str(home),
                     'PI_CODING_AGENT_DIR': str(layout.pi)})
@@ -54,6 +61,11 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             lite.main(argv + ['--uninstall', '--prune'])
         assert fallback.read_bytes() == original
+        if supports_override:
+            assert override.read_bytes() == b'FIXTURE_PI_RULE_OVERRIDE\n'
+        else:
+            assert not override.exists()
+        report['instruction_file'] = override.name if supports_override else fallback.name
         assert not (layout.pi / 'AGENTS.md').exists()
         assert settings.read_text() == '{"enableSkillCommands": false}\n'
         report['uninstall_preserves_rules_and_settings'] = True

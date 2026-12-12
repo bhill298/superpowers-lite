@@ -1,12 +1,12 @@
 // Companion to native_pi_checks.py; invoke through the Python isolation driver.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [packageDir, cwd, agentDir, installerVersion] = process.argv.slice(2);
 const sdk = await import(pathToFileURL(join(packageDir, 'dist/index.js')).href);
-const { AuthStorage, ModelRegistry, DefaultResourceLoader, SettingsManager,
+const { AuthStorage, ModelRegistry, ModelRuntime, DefaultResourceLoader, SettingsManager,
         SessionManager, createAgentSession } = sdk;
 const model = {
     id: 'offline-test', name: 'Offline fixture', provider: 'lite-offline',
@@ -16,6 +16,19 @@ const model = {
 };
 const marker = `<!-- superpowers-lite:${installerVersion}:pi:`;
 const report = { version: JSON.parse(readFileSync(join(packageDir, 'package.json'))).version };
+
+async function offlineRuntime() {
+    if (ModelRuntime) {
+        const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false });
+        modelRuntime.registerProvider(model.provider, {
+            baseUrl: model.baseUrl, api: model.api, apiKey: 'fixture-only', models: [model],
+        });
+        return { modelRuntime };
+    }
+    const authStorage = AuthStorage.inMemory();
+    authStorage.setRuntimeApiKey(model.provider, 'fixture-only');
+    return { authStorage, modelRegistry: ModelRegistry.inMemory(authStorage) };
+}
 
 // A synthetic extension proves that a delegation tool can coexist with Lite.
 // It neither starts children nor claims to validate third-party extensions.
@@ -43,18 +56,16 @@ for (const withExtension of [false, true]) {
     assert.equal(ours.length, 3);
     assert(ours.every((s) => s.disableModelInvocation));
     assert(ours.every((s) => s.filePath.startsWith(join(agentDir, 'skills'))));
-    const authStorage = AuthStorage.inMemory();
-    authStorage.setRuntimeApiKey('lite-offline', 'fixture-only');
+    const runtime = await offlineRuntime();
     const { session } = await createAgentSession({
         cwd, agentDir, resourceLoader: loader, settingsManager,
-        sessionManager: SessionManager.inMemory(cwd), authStorage,
-        modelRegistry: ModelRegistry.inMemory(authStorage), model,
+        sessionManager: SessionManager.inMemory(cwd), model, ...runtime,
     });
     try {
         const captured = [];
         // Replace only model transport: Pi still builds prompts and expands
         // skill commands through its normal AgentSession.prompt path.
-        session.agent.streamFn = (_model, context) => {
+        const stream = (_model, context) => {
             captured.push(JSON.parse(JSON.stringify(context)));
             const message = {
                 role: 'assistant', content: [{ type: 'text', text: 'fixture done' }],
@@ -68,14 +79,20 @@ for (const withExtension of [false, true]) {
                 async result() { return message; },
             };
         };
+        if (runtime.modelRuntime) runtime.modelRuntime.streamSimple = stream;
+        else session.agent.streamFn = stream;
         await session.prompt('Explain a basic function.');
         assert.equal(captured.length, 1, JSON.stringify(session.agent.state.messages));
         const ordinary = captured[0];
+        const system = ordinary.messages.filter((m) => m.role === 'system');
+        const instructions = ordinary.systemPrompt ?? JSON.stringify(system);
+        const tools = ordinary.tools ?? system.flatMap((m) => m.toolsAdded ?? []);
         assert(!JSON.stringify(ordinary).includes(marker));
-        assert(!ordinary.systemPrompt.includes('superpowers-brainstorming'));
-        assert(ordinary.systemPrompt.includes('Superpowers Lite: explicitly started workflows'));
-        assert(ordinary.systemPrompt.includes('FIXTURE_PI_RULE'));
-        assert.equal(ordinary.tools.some((t) => t.name === 'subagent'), withExtension);
+        assert(ours.every((s) => !JSON.stringify(ordinary).includes(s.name)));
+        assert(instructions.includes('Superpowers Lite: explicitly started workflows'));
+        const hasOverride = existsSync(join(agentDir, 'AGENTS.override.md'));
+        assert(instructions.includes(hasOverride ? 'FIXTURE_PI_RULE_OVERRIDE' : 'FIXTURE_PI_RULE'));
+        assert.equal(tools.some((t) => t.name === 'subagent'), withExtension);
         await session.prompt('/skill:superpowers-brainstorming Design a fixture widget.');
         assert.equal(captured.length, 2);
         const explicit = JSON.stringify(captured[1].messages);

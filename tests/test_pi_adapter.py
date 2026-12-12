@@ -73,7 +73,7 @@ class PiTests(unittest.TestCase):
 
     def test_effective_global_file_is_preserved_including_empty_file(self):
         # Each case uses the first existing Pi candidate, even if it is empty.
-        for name in ('CLAUDE.md', 'CLAUDE.MD', 'AGENTS.MD', 'AGENTS.md'):
+        for name in ('CLAUDE.md', 'CLAUDE.MD', 'AGENTS.MD', 'AGENTS.md', 'AGENTS.override.md'):
             with self.subTest(name=name):
                 path = self.layout.pi / name
                 original = b'' if name == 'AGENTS.md' else b'\xef\xbb\xbf# User\r\nRetain me.'
@@ -96,7 +96,13 @@ class PiTests(unittest.TestCase):
         self.run_cli('--only', 'pi')
         self.assertEqual(fallback.read_text(), 'Fallback\n')
         self.assertIn('workflow-pi:begin', primary.read_text())
+        override = self.layout.pi / 'AGENTS.override.md'
+        fixtures.put(override, '')
+        self.run_cli('--only', 'pi')
+        self.assertEqual(primary.read_text(), 'Primary\n')
+        self.assertIn('workflow-pi:begin', override.read_text())
         self.run_cli('--only', 'pi', '--uninstall')
+        self.assertEqual(override.read_bytes(), b'')
         self.assertEqual(primary.read_text(), 'Primary\n')
 
     def test_other_harness_update_keeps_pi_and_pi_uninstall_keeps_others(self):
@@ -125,6 +131,7 @@ class PiTests(unittest.TestCase):
                 (self.layout.pi / 'extensions/superpowers.ts', '// extension'),
                 (self.layout.pi / 'settings.json', json.dumps({'packages': ['npm:superpowers-pi']})),
                 (self.layout.pi / 'CLAUDE.md', 'Load using-superpowers now.'),
+                (self.layout.pi / 'AGENTS.override.md', 'Load using-superpowers now.'),
                 (self.layout.pi / 'skills/superpowers/README.md', '# Full library')):
             fixtures.put(path, content)
             before = self.snapshot(self.home)
