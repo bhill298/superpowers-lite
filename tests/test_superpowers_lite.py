@@ -158,6 +158,21 @@ class InstallerTests(unittest.TestCase):
             self.run_cli('--skills', '')
         self.assertEqual(before, self.snapshot(self.home))
 
+    def test_blank_cli_arguments_do_not_fall_back_to_defaults(self):
+        for option in ('--home', '--only', '--source', '--opencode-config'):
+            with self.subTest(option=option), patch.object(lite, 'Layout', side_effect=AssertionError) as layout:
+                with self.assertRaisesRegex(lite.SetupError, option):
+                    self.run_cli(option, '', '--uninstall')
+                layout.assert_not_called()
+
+    def test_local_checkout_without_git_still_records_content(self):
+        (self.source / '.git').mkdir()
+        with patch.dict(os.environ, {'PATH': ''}):
+            self.run_cli('--only', 'codex')
+        record = self.manifest()['harnesses']['codex']
+        self.assertIsNone(record['provenance']['git_commit'])
+        self.assertEqual(lite.fingerprint(self.layout.store / 'bundles' / record['bundle']), record['bundle'])
+
     def test_bad_later_skill_rejected_before_any_write(self):
         self.run_cli()
         before = self.snapshot(self.home)
@@ -309,6 +324,15 @@ class InstallerTests(unittest.TestCase):
             self.skipTest('File symlinks require privileges on this platform')
         self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
         self.assertTrue(lite.tomllib.loads(target.read_text())['agents']['enabled'])
+        replacement = self.base / 'other-settings'
+        replacement.write_bytes(target.read_bytes())
+        cfg.unlink()
+        cfg.symlink_to(replacement)
+        with self.assertRaisesRegex(lite.SetupError, 'link target changed'):
+            self.run_cli('--only', 'codex', '--uninstall')
+        self.assertEqual(replacement.read_bytes(), target.read_bytes())
+        cfg.unlink()
+        cfg.symlink_to(target)
         self.run_cli('--only', 'codex')
         self.run_cli('--only', 'codex', '--uninstall')
         self.assertTrue(cfg.is_symlink())
@@ -343,6 +367,35 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(lite.SetupError, 'User-modified'):
             self.run_cli('--uninstall')
         self.assertTrue(p.read_text().endswith('user edit'))
+
+    def test_entry_created_or_edited_after_ownership_check_is_preserved(self):
+        for harness in ('claude', 'codex'):
+            path = self.layout.entry(harness, 'superpowers-brainstorming')
+            if harness != 'claude':
+                path = path / 'SKILL.md'
+            for installed in (False, True):
+                if installed:
+                    self.run_cli('--only', harness)
+                with self.subTest(harness=harness, installed=installed):
+                    with patch.object(lite, 'check_collision', side_effect=lambda *_: put(path, 'concurrent edit')):
+                        with self.assertRaisesRegex(lite.SetupError, 'Changed since'):
+                            self.prepare('--only', harness)
+                    self.assertEqual(path.read_text(), 'concurrent edit')
+                if not installed:
+                    path.unlink()
+                    if harness != 'claude':
+                        path.parent.rmdir()
+
+    def test_manifest_change_while_loading_source_aborts_update(self):
+        self.run_cli('--only', 'codex')
+        fetch = lite.fetch_source
+        def changed(*args):
+            self.layout.manifest.write_text('concurrent edit')
+            return fetch(*args)
+        with patch.object(lite, 'fetch_source', side_effect=changed):
+            with self.assertRaisesRegex(lite.SetupError, 'Changed since'):
+                self.run_cli('--only', 'codex')
+        self.assertEqual(self.layout.manifest.read_text(), 'concurrent edit')
 
     def test_duplicate_discovery_root_rejected(self):
         p = self.home / '.agents' / 'skills' / 'superpowers-brainstorming' / 'SKILL.md'
@@ -392,6 +445,22 @@ class InstallerTests(unittest.TestCase):
                     self.run_cli()
                 p.unlink()
 
+    def test_audit_finds_bootstrap_in_standard_discovery_roots(self):
+        for harness, root in [('codex', self.layout.codex / 'skills'),
+                              ('opencode', self.layout.claude / 'skills'),
+                              ('claude', self.layout.claude / 'skills'),
+                              ('pi', self.home / '.agents/skills'),
+                              ('antigravity', self.home / '.agents/skills')]:
+            with self.subTest(harness=harness):
+                entry = root / 'using-superpowers/SKILL.md'
+                put(entry, 'Upstream bootstrap')
+                self.assertEqual(self.run_cli('--only', harness, '--audit'), 1)
+                with self.assertRaisesRegex(lite.SetupError, 'full bootstrap'):
+                    self.run_cli('--only', harness)
+                entry.unlink()
+                entry.parent.rmdir()
+        self.assertFalse(self.layout.manifest.exists())
+
     def test_legacy_migration_cleans_only_owned_paths(self):
         shared = self.home / '.agents' / 'skills' / 'superpowers-brainstorming'
         put(shared / 'SKILL.md', 'old skill')
@@ -406,6 +475,9 @@ class InstallerTests(unittest.TestCase):
         put(unrelated, 'untouched')
         put(self.layout.config('opencode'), '{"permission":{"skill":{"superpowers-brainstorming":"ask","unrelated":"allow"}}}')
         put(self.home / '.profile', 'user config\n# superpowers-lite:env:begin\nexport OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1\n# superpowers-lite:env:end\n')
+        shell = self.home / '.bashrc'
+        shell.write_bytes(b'\xef\xbb\xbf# User\r\n# superpowers-lite:env:begin\r\n'
+                          b'export OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1\r\n# superpowers-lite:env:end\r\n# Keep')
         with self.assertRaisesRegex(lite.SetupError, 'Legacy shared'):
             self.run_cli()
         with self.assertRaisesRegex(lite.SetupError, 'must include'):
@@ -415,6 +487,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(lite.exists(link))
         self.assertEqual(unrelated.read_text(), 'untouched')
         self.assertEqual((self.home / '.profile').read_text(), 'user config\n')
+        self.assertEqual(shell.read_bytes(), b'\xef\xbb\xbf# User\r\n# Keep')
         cfg = json.loads(self.layout.config('opencode').read_text())
         self.assertEqual(cfg['permission']['skill']['unrelated'], 'allow')
         self.assertEqual(cfg['permission']['skill']['superpowers-brainstorming'], 'deny')
