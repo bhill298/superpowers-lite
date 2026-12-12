@@ -103,7 +103,9 @@ python superpowers-lite.py --update-default-ref --dry-run
 python superpowers-lite.py --update-default-ref
 ```
 
-This mode accepts only the optional `--dry-run` flag. It downloads both revisions, checks compatibility, and exercises fresh install, update, repeated update, and uninstall in temporary homes for all five harnesses and both OpenCode adapters. It does not run upstream helpers or native harnesses. On success it atomically replaces only the `DEFAULT_REF` value, preserving the script's other bytes and permission bits. Existing installations are unchanged; run a normal installation afterward to update them.
+This mode accepts only the optional `--dry-run` flag. If the pin is current, the check stops after downloading upstream HEAD. Otherwise Lite compares both revisions and tests all five harnesses with both OpenCode adapters in temporary homes. It upgrades the default entries to every available skill, repeats the update, uninstalls with `--prune` and tries a fresh default install. These checks don't run upstream helpers or native harnesses.
+
+On success Lite atomically replaces only the `DEFAULT_REF` value, preserving the script's other bytes and permission bits. Run a normal installation afterward to update existing installations.
 
 The compatibility check allows workflow prose changes, static diagrams, and new prose-only Markdown resources. The private library keeps just the version and module type from upstream's `package.json` for the visual companion and graph renderer. A version bump is fine. A change to the module type needs review.
 
