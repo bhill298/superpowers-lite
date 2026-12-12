@@ -1,6 +1,6 @@
-﻿# Superpowers Lite 2.3
+# Superpowers Lite 2.3.1
 
-One Python installer for manually starting Superpowers workflows in Codex, OpenCode, Claude Code, Pi, and Antigravity CLI, with skill chaining authorized inside that workflow. A short global reminder reinforces required handoffs and cleanup after explicit invocation. No startup bootstrap or session hook is installed.
+Superpowers Lite installs manual commands for Codex, OpenCode, Claude Code, Pi and Antigravity CLI. You start a workflow by name. The agent can then load the other Superpowers skills that workflow calls for. Lite adds a short reminder to your global instructions by default. It doesn't install a startup hook.
 
 ## Install
 
@@ -48,7 +48,7 @@ The old shared `.agents/skills` installation plus Claude links exposed the same 
 
 Claude supports command files as skills. OpenCode does not discover that directory as a skill source, so installing all five harnesses creates no duplicate `.agents`/`.claude` skill trees. Lite does not disable discovery of unrelated Claude skills. Known same-name collisions in standard roots are rejected instead of silently overwritten.
 
-Sources: [Codex skill policy](https://learn.chatgpt.com/docs/build-skills), [Claude command/skill compatibility](https://code.claude.com/docs/en/skills), [OpenCode v1 permissions](https://opencode.ai/docs/permissions/), [OpenCode v2 skill discovery and controls](https://opencode.ai/v2/docs/skills). Native checks confirmed Codex's private `$CODEX_HOME/skills` discovery and the v1 slash-command behavior.
+For details, see [Codex skill policy](https://learn.chatgpt.com/docs/build-skills), [Claude command and skill compatibility](https://code.claude.com/docs/en/skills), [OpenCode v1 permissions](https://opencode.ai/v1/docs/permissions/) and [OpenCode v2 skill discovery](https://opencode.ai/docs/skills).
 
 The full supporting skill library lives outside discovery roots, under `~/.local/share/superpowers-lite/bundles/<content-hash>`. Original upstream directory names, scripts, templates, and relative paths are preserved. Only selected entry points are public. This avoids unreliable dependency inference from prose mentions and avoids breaking shell scripts by renaming their sibling directories. The bootstrap skills `using-superpowers` and `diagnosing-superpowers` are omitted; required `using-superpowers/references` files remain at their original paths.
 
@@ -56,9 +56,9 @@ The full supporting skill library lives outside discovery roots, under `~/.local
 
 By default, Lite installs a short instruction block that applies only after you explicitly start a Lite workflow. It asks the agent to read complete skill instructions, track required stages and handoffs, load required finishing skills, and check verification/cleanup before claiming completion. It preserves user stopping points and approval gates. A matching task alone does not authorize starting a workflow, and subagents are told to complete their assigned task rather than restart the whole process.
 
-Version 2.3.0 uses [Superpowers 7.1.0](https://github.com/obra/superpowers/releases/tag/v7.1.0). Several steps in subagent-driven development now live in separate reference files, including the branch check and final review. Lite tells the agent to read those when the workflow calls for them and use the workspace path the helper prints. Two plans named `plan.md` can have different workspaces in the same checkout.
+In [Superpowers 7.1.0](https://github.com/obra/superpowers/releases/tag/v7.1.0), several steps in subagent-driven development live in separate reference files, including the branch check and final review. Lite tells the agent to read those when the workflow calls for them and use the workspace path the helper prints. Two plans named `plan.md` can have different workspaces in the same checkout.
 
-To upgrade, rerun the installer with your desired harnesses and `--skills` selection, then restart those sessions. The three default entry names are unchanged.
+To upgrade, rerun the installer with your desired harnesses and `--skills` selection, then restart those sessions. The three default entry names are unchanged. Lite upgrades older ownership manifests from schema 2 to 3. Use the current installer for later updates and uninstall.
 
 | Harness | Global instruction file |
 |---|---|
@@ -81,13 +81,13 @@ python superpowers-lite.py --only codex --no-workflow-guidance
 python superpowers-lite.py --only codex --workflow-guidance
 ```
 
-The preference persists per harness. Include your desired `--skills` selection when updating, as with other installer options. These are model instructions, not an enforced workflow engine: they add a small amount of context to each session, and model compliance still needs testing. Restart sessions after changing them. The 2.1 installer upgrades ownership manifests from schema 2 to 3; use 2.1 or newer for subsequent updates/uninstall.
+Lite remembers the reminder setting for each harness. Repeat your `--skills` selection when updating, then restart affected sessions. The reminder adds a little context to each session. How closely the agent follows it depends on the model.
 
-Instruction loading follows [Codex's global-file precedence](https://learn.chatgpt.com/docs/agent-configuration/agents-md), [OpenCode v1 rules](https://opencode.ai/docs/rules/), [OpenCode v2 instructions](https://opencode.ai/v2/docs/instructions), and [Claude's user instructions](https://code.claude.com/docs/en/memory).
+See [Codex's global-file precedence](https://learn.chatgpt.com/docs/agent-configuration/agents-md), [OpenCode's instruction files](https://opencode.ai/docs/instructions) and [Claude's user instructions](https://code.claude.com/docs/en/memory).
 
 ## Source and configuration decisions
 
-The script's `DEFAULT_REF` selects the pinned source. Lite 2.3.0 ships with [Superpowers 7.1.0 at `522986d`](https://github.com/obra/superpowers/commit/522986dabe61efd8bee711a6ffe30df679cf6195). To use a different source for one run, pass `--ref` or `--source`.
+The script's `DEFAULT_REF` pins [Superpowers 7.1.0 at `522986d`](https://github.com/obra/superpowers/commit/522986dabe61efd8bee711a6ffe30df679cf6195). To use a different source for one run, pass `--ref` or `--source`.
 
 ```text
 python superpowers-lite.py --ref <commit-or-tag> --dry-run
@@ -95,6 +95,8 @@ python superpowers-lite.py --source /path/to/local/superpowers --dry-run
 ```
 
 Remote tags/branches resolve to an exact commit before downloading. The manifest records that commit, archive SHA-256, library content hash, and installer version. A local checkout records its path, Git HEAD when available, and actual installed content hash; local edits are included. An upstream behavioral frontmatter extension, such as hooks or special agent context, is rejected for review rather than silently discarded. Descriptive upstream headers stay in the private library as data; harness policy files are generated independently.
+
+On Linux the library hash includes executable bits. A Windows checkout mounted in WSL can report every file as executable, so even identical file contents can give you a different hash. Use a clean checkout of the pinned commit on the Linux filesystem to compare it with the download.
 
 To check the latest commit on upstream's default branch and update the script's pin in place:
 
@@ -145,7 +147,7 @@ Pi also discovers shared `.agents/skills`, project `.pi/skills`, and configured/
 
 Use `python superpowers-lite.py --only antigravity`; CLI detection looks for `agy`. Lite installs into the shared `~/.gemini/config` profile. Antigravity's other surfaces can also discover skills there; this is not an isolated CLI-only profile. The generated entries use the same slash-command names as Claude/OpenCode.
 
-Installer 2.2.1 ignores `ANTIGRAVITY_CONFIG_DIR`, because the installed `agy` CLI does not honor that variable, and prints a notice when it is set during a normal Antigravity installation or uninstall. Use `--home <temporary-directory>` for isolated installer tests; that option does not reconfigure a running CLI.
+Lite ignores `ANTIGRAVITY_CONFIG_DIR` because `agy` doesn't honor that variable. If it's set, Lite prints a notice during a normal Antigravity installation or uninstall. Use `--home <temporary-directory>` for isolated installer tests.
 
 If the original Antigravity adapter installed entries into a custom directory using `ANTIGRAVITY_CONFIG_DIR`, the new installer refuses to retarget the existing ownership record. First use the installer from commit `9737b5c` with the original environment and `--only antigravity --uninstall`, then unset the variable and install with the current version. Preserve or reconcile any user-modified owned files before uninstalling. Default-path installations update normally.
 
@@ -206,27 +208,30 @@ Recovery rolls back an incomplete transaction, or completes backup archival for 
 
 ## Verification performed
 
-### Lite 2.3.0 with Superpowers 7.1.0
+### Lite 2.3.1 with Superpowers 7.1.0
 
-The December 12, 2026 checks used temporary homes. The upgrade test started with Lite 2.2.2 and Superpowers 6.4.1, then installed all 13 entries for each of the five harnesses. With both OpenCode adapters, the dry run left the home unchanged, the second install made no changes, and uninstall with `--prune` removed the entries and unused bundles.
+On December 12, 2026, the upgrade test started with Lite 2.2.2 and Superpowers 6.4.1 in temporary homes on Windows and Ubuntu. It updated to Lite 2.3.0, then installed all 13 entries for each of the five harnesses with 2.3.1. With both OpenCode adapters, the dry run left the home unchanged, repeating the install made no changes and uninstall with `--prune` removed all 65 entries and unused bundles.
 
 | Check | Result |
 |---|---|
-| Ubuntu under WSL, Python 3.14.4 | All 129 tests passed |
-| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 124 tests. Four symlink checks and one POSIX permissions check skipped. All five ran on Ubuntu. |
+| Ubuntu under WSL, Python 3.14.4 | All 143 tests passed |
+| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 138 tests. Four symlink checks and one POSIX permissions check skipped. All five ran on Ubuntu. |
 | Windows Git Bash and Ubuntu Bash | The pinned download installed successfully. The helpers separated same-name plans, extracted a single task, wrote a review diff and returned a failing test's exit code without changing the ledger. |
+| Windows, Node 24.16.0 and Graphviz 16.1.2 | The visual companion served a test screen with the upstream version. The graph renderer produced individual and combined SVGs. |
 | Codex 0.177.3 and Claude Code 2.1.341 | Ordinary prompts omitted the manual entries. Explicit invocation loaded the entry. Codex also read the override file and accepted the opt-in agent settings. |
-| OpenCode 1.19.6 on Windows and 2.5.1 on Ubuntu | Three stable entries, manual activation, global reminder and existing Claude rules preserved. The v2 check also exercised version detection. |
-| Pi 0.79.9 | Manual expansion worked with skill command discovery disabled, with and without a test delegation extension. Uninstall preserved existing rules and settings. |
+| OpenCode 1.18.30 and 1.19.6 on Windows, 2.5.1 on Ubuntu | Three stable entries, manual activation, global reminder and existing Claude rules preserved. The v2 check also exercised version detection. |
+| Pi 0.79.9 and 1.10.0 | Manual expansion worked with command discovery disabled, with and without a test delegation extension. Pi loaded the reminder from `CLAUDE.md` on 0.79.9 and `AGENTS.override.md` on 1.10.0. Uninstall preserved existing rules and settings. |
 | Antigravity CLI 1.5.12 | All 13 commands expanded. The CLI read each private skill and the platform notes in full. Reinstall and uninstall passed. |
 
-The CLI checks used local mock providers or Pi's in-memory transport. The live-model evaluations below cover earlier releases. They weren't rerun for 2.3.0.
+The CLI checks used local mock providers or Pi's in-memory transport. The live-model evaluations below cover earlier releases.
 
 ### Earlier releases
 
 For 2.2.2, [the cross-model evaluation](tests/MODEL_COMPARISON_EVALUATION.md) records live Codex trials with GPT-6-Luna and GPT-5.6-Terra at medium effort. After targeted instruction fixes, Terra passed all 17 task objectives: 13 skill milestones, two manual-only controls, complete TDD, and complete delegated development through review, cleanup, and finishing. Minor Git-state/reporting inaccuracies remained. Both Luna versions still showed procedural misses in targeted long-workflow trials. These are individual samples, not reliability estimates or full projects for every skill.
 
 The 2.2.2 regression suite passed 117 tests on WSL Ubuntu; Windows ran 117 with five symlink-privilege skips and no failures. Native Codex, OpenCode v1, Claude, Pi, and Antigravity integration checks also passed. OpenCode v2 was not rerun because its optional local binary fixture was unavailable.
+
+The 2.2 portable suite passed all 101 tests on WSL Ubuntu. Windows skipped five symlink checks and passed the rest.
 
 All installer tests use temporary homes. The table below records historical checks for the original 2.0 implementation; it is not a claim that every integration check has been rerun for each subsequent change.
 
@@ -245,7 +250,9 @@ Baseline real GPT-5.6-Luna checks are documented in [tests/LUNA_EVALUATION.md](t
 
 Version 2.1 reminder checks: 90 portable tests passed on WSL Linux; Windows passed with four file-symlink privilege skips. Native mock-provider checks confirmed global reminder loading in Codex, OpenCode v1, and Claude, including Codex override precedence and preservation of OpenCode's existing Claude fallback. A live Luna control remained manual-only; an SDD rerun with explicit model inheritance loaded the finishing skill, cleaned up, and presented the prescribed choices. This is one successful controlled trial, not a reliability estimate; see the evaluation report for the stopped wrong-model attempt and remaining limitations. The OpenCode v2 fixture was unavailable for that run.
 
-Run the portable regression suite with `python -m unittest discover -s tests -v`. It generates its own temporary source fixtures and requires no downloads or installed harnesses. Native file-symlink tests skip on Windows when the process lacks symlink privileges; run the suite on Linux/WSL to exercise them.
+## Run the checks
+
+Run the portable regression suite with `python -m unittest discover -s tests -v`. It generates its own temporary source fixtures and requires no downloads or installed harnesses. Run it on Linux or WSL to include the POSIX permission check and any symlink tests Windows skips.
 
 The optional native checks use an upstream checkout at `.superpowers-review/upstream`. `tests/native_harness_checks.py` accepts `--source <checkout>` and `--output <directory>`. It runs the Codex, Claude and OpenCode v1 checks for the CLIs it finds. If your default OpenCode is v2, set `SUPERPOWERS_TEST_OPENCODE` to the v1 executable for this test. The separate `tests/v2_native_check.py` also needs a Linux OpenCode executable at `.superpowers-review/opencode-v2-bin/opencode`. The fixtures and reports are untracked.
 
@@ -267,9 +274,7 @@ Pi has a separate offline native SDK check:
 python tests/native_pi_checks.py --source <upstream-checkout> --pi-package <installed-pi-coding-agent-package-directory>
 ```
 
-It requires Node and the installed Pi npm package, uses temporary homes and an in-memory model transport, and needs no credentials or model usage. On Pi 0.79.9 it verified three manual entries, absence from automatic skill advertising, explicit command expansion (even with command discovery disabled), global instruction/fallback preservation, and uninstall. It also checked that an extension-registered delegation tool can coexist with the entries, using a synthetic extension without starting child agents. This is a harness integration test, not a live-model workflow test or certification of a particular subagent extension.
-
-The 2.2 portable suite passed all 101 tests on WSL Ubuntu and passed on Windows with five symlink-privilege skips. This includes Pi install/update/uninstall, custom configuration paths, instruction-file precedence, modified-file protection, discovery collisions, and the shared transaction/recovery checks.
+The Pi check requires Node and the installed Pi npm package. It runs in a temporary home with an in-memory model transport and needs no credentials. A test extension registers a delegation tool so the check can verify that the tool and skills coexist. It doesn't start child agents.
 
 Antigravity has separate native and live-model runners:
 
