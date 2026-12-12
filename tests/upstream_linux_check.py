@@ -5,9 +5,12 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lite_test_support import lite
@@ -20,9 +23,53 @@ def command(argv, cwd):
     return result.stdout
 
 
+def check_visuals(bundle, base):
+    # render-graphs writes into the input directory. Use a disposable copy
+    # so the installed private library stays byte-for-byte intact.
+    skills = bundle / 'skills'
+    example = base / 'subagent-driven-development'
+    example.mkdir()
+    shutil.copyfile(skills / example.name / 'SKILL.md', example / 'SKILL.md')
+    render = ['node', str(skills / 'writing-skills/render-graphs.js'), str(example)]
+    command(render, base)
+    command([*render, '--combine'], base)
+    for name in ('when_to_use.svg', 'process.svg', 'subagent_driven_development_combined.svg'):
+        assert b'<svg' in (example / 'diagrams' / name).read_bytes()
+
+    session = base / 'visual session'
+    env = {k: v for k, v in os.environ.items() if not k.startswith('BRAINSTORM_')}
+    env.update({'BRAINSTORM_DIR': str(session), 'BRAINSTORM_HOST': '127.0.0.1',
+                'BRAINSTORM_URL_HOST': '127.0.0.1', 'SUPERPOWERS_DISABLE_TELEMETRY': '1'})
+    server = skills / 'brainstorming/scripts/server.cjs'
+    with subprocess.Popen(['node', str(server)], cwd=base, env=env, stdout=subprocess.DEVNULL) as proc:
+        try:
+            deadline = time.monotonic() + 15
+            while proc.poll() is None and time.monotonic() < deadline:
+                try:
+                    info = json.loads((session / 'state/server-info').read_bytes())
+                    break
+                except (FileNotFoundError, json.JSONDecodeError):
+                    time.sleep(0.1)
+            else:
+                raise AssertionError('Visual companion did not start')
+            url = f'http://127.0.0.1:{info["port"]}/'
+            assert info['url'].startswith(url)
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
+            with client.open(info['url'], timeout=5) as response:
+                assert response.status == 200
+            (session / 'content/screen.html').write_text('<h1>Fixture screen</h1>', encoding='utf-8')
+            with client.open(url, timeout=5) as response:
+                page = response.read().decode('utf-8')
+            version = json.loads((bundle / 'package.json').read_bytes())['version']
+            assert 'Fixture screen' in page and f'Superpowers v{version}' in page
+        finally:
+            proc.terminate()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--git-bash', type=Path, help='path to Git for Windows bin/bash.exe')
+    parser.add_argument('--visuals', action='store_true', help='also test the visual companion and graph renderer with Node and Graphviz')
     args = parser.parse_args()
     shell = []
     if os.name == 'nt':
@@ -89,11 +136,14 @@ def main():
                                 cwd=repo, encoding='utf-8', capture_output=True)
         assert failed.returncode == 7 and 'NOT recorded' in failed.stderr, failed
         assert (workspace / 'progress.md').read_text(encoding='utf-8') == ledger
+        if args.visuals:
+            check_visuals(bundle, base)
         assert lite.fingerprint(bundle) == record['bundle']
         print(json.dumps({'platform': sys.platform, 'python': sys.version.split()[0], 'commit': lite.DEFAULT_REF,
                           'download_install': 'passed', 'task_start': started.strip(), 'task_done': done.strip(),
                           'review_package': review.strip(), 'failed_test_exit_preserved': failed.returncode,
-                          'distinct_plan_workspaces': True, 'git_bash': bool(shell)}, indent=2))
+                          'distinct_plan_workspaces': True, 'git_bash': bool(shell),
+                          'visuals': 'passed' if args.visuals else 'skipped'}, indent=2))
 
 
 if __name__ == '__main__':

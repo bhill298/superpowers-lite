@@ -201,6 +201,7 @@ Recovery rolls back an incomplete transaction, or completes backup archival for 
 - Chaining reads upstream skill bodies directly. This preserves workflows and bundled helper assets but does not recreate arbitrary harness-specific substitutions, skill hooks, or context isolation. The audited source uses the supported subset; future behavioral frontmatter requires a deliberate adapter update.
 - Claude Code 2.1.181 normal mode discovers the command-format entries. Its `--bare` mode skips this legacy command directory and reports an unknown command. Use normal mode for Lite. This directory choice provides independent harness installation without OpenCode duplicate discovery.
 - Bash, Git, and Unix utilities are needed for upstream shell workflows. On Windows use Git Bash or WSL, translating Windows paths when crossing into WSL. Install separately inside WSL if the harness itself runs there. Optional brainstorming visualization needs Node. The installer does not install those runtimes or rewrite upstream workflows for PowerShell.
+- The optional `writing-skills/render-graphs.js` helper needs Node and Graphviz (`dot`). It writes a `diagrams` directory inside the skill you give it. Copy the input skill to a working directory first if it's in Lite's private library. Editing that library will block updates and pruning.
 - Existing explicit harness settings can disable skills, restrict private-file access, or prohibit subagents. Lite does not bypass those policies. Workflow and model compliance are not guaranteed by installer tests.
 
 ## Verification performed
@@ -257,6 +258,8 @@ python3 tests/upstream_linux_check.py
 # Windows with Git Bash
 python tests/upstream_linux_check.py --git-bash "C:/Program Files/Git/bin/bash.exe"
 ```
+
+With Node and Graphviz on PATH, add `--visuals` to either command. It renders the two subagent development diagrams separately and together, then starts the brainstorming server on localhost and checks the content and version it serves. It doesn't open a browser.
 
 Pi has a separate offline native SDK check:
 
