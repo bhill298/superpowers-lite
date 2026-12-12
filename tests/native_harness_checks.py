@@ -119,15 +119,14 @@ def main():
             if candidate and not candidate.startswith('/mnt/'):
                 opencode = candidate
         if opencode:
-            seen = []
+            names = ['superpowers-' + skill for skill in lite.DEFAULT_SKILLS]
+            expected = sorted((name, (layout.entry('opencode', name) / 'SKILL.md').resolve()) for name in names)
             for _ in range(3):
                 skills = json.loads(run([opencode, '--pure', 'debug', 'skill']))
-                ours = {s['name']: s['location'] for s in skills if s['name'].startswith('superpowers-')}
-                assert len(ours) == 3, ours
-                assert all(str(layout.opencode) in p for p in ours.values()), ours
-                seen.append(ours)
-            assert seen[0] == seen[1] == seen[2]
-            reports['opencode_discovery'] = {'count': len(seen[0]), 'stable_runs': 3, 'duplicate_claude_agents_roots': False}
+                ours = sorted((s['name'], Path(s['location']).resolve()) for s in skills
+                              if s['name'].startswith('superpowers-'))
+                assert ours == expected, ours
+            reports['opencode_discovery'] = {'count': len(expected), 'stable_runs': 3, 'duplicate_claude_agents_roots': False}
         else:
             reports['opencode'] = 'not installed'
 

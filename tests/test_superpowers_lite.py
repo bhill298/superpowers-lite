@@ -403,6 +403,30 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable'):
             self.run_cli('--only', 'opencode')
 
+    def test_opencode_nested_skills_cannot_shadow_manual_entries(self):
+        name = 'superpowers-brainstorming'
+        for major, directory, declared in [('1', 'other', name), ('2', name, 'Other')]:
+            path = self.layout.opencode / 'skills/team' / directory / 'SKILL.md'
+            put(path, f'---\nname: {declared}\ndescription: User skill\n---\nBody\n')
+            before = self.snapshot(self.home)
+            with self.subTest(major=major), self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable'):
+                self.run_cli('--only', 'opencode', '--opencode-version', major)
+            self.assertEqual(self.snapshot(self.home), before)
+            path.unlink()
+
+    def test_opencode_audits_standalone_and_nested_bootstraps(self):
+        for relative in ('using-superpowers.md', 'team/using-superpowers/SKILL.md'):
+            path = self.layout.opencode / 'skills' / relative
+            put(path, '# Bootstrap\n')
+            self.assertEqual(self.run_cli('--only', 'opencode', '--audit'), 1)
+            path.unlink()
+
+    def test_opencode_checks_default_claude_root_with_custom_claude_dir(self):
+        self.layout.claude = self.base / 'custom-claude'
+        path = self.home / '.claude/skills/using-superpowers/SKILL.md'
+        put(path, '# Bootstrap\n')
+        self.assertTrue(lite.plugin_conflicts(self.layout, {'opencode'}))
+
     def test_project_and_ancestor_collisions(self):
         project = self.base / 'project'
         child = project / 'nested'
