@@ -191,9 +191,14 @@ def load_json(text):
         raise SetupError(f'Invalid JSON/JSONC: {exc}') from exc
 
 
+def toml_string(value):
+    # TOML rejects JSON's escaped UTF-16 surrogate pairs and literal DEL.
+    return json.dumps(value, ensure_ascii=False).replace('\x7f', r'\u007f')
+
+
 def toml_value(value):
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return toml_string(value)
     if isinstance(value, bool):
         return 'true' if value else 'false'
     if isinstance(value, int):
@@ -205,13 +210,13 @@ def toml_value(value):
     if isinstance(value, list):
         return '[' + ', '.join(toml_value(x) for x in value) + ']'
     if isinstance(value, dict):
-        return '{' + ', '.join(json.dumps(k) + ' = ' + toml_value(v) for k, v in value.items()) + '}'
+        return '{' + ', '.join(toml_string(k) + ' = ' + toml_value(v) for k, v in value.items()) + '}'
     raise SetupError(f'Cannot serialize TOML value: {type(value).__name__}')
 
 
 def dump_toml(data):
     def serialize(value):
-        return ''.join(json.dumps(k) + ' = ' + toml_value(v) + '\n' for k, v in value.items())
+        return ''.join(toml_string(k) + ' = ' + toml_value(v) + '\n' for k, v in value.items())
     text = serialize(data)
     if serialize(tomllib.loads(text)) != text:
         raise SetupError('TOML round-trip validation failed')
