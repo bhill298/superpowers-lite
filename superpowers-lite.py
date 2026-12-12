@@ -952,7 +952,7 @@ def has_bootstrap(text):
     return re.search(r'using-superpowers|superpowers-codex\s+bootstrap|<superpowers', OLD_BLOCK_RE.sub('', text), re.I)
 
 
-def plugin_conflicts(layout, harnesses, version=None):
+def plugin_conflicts(layout, harnesses, version=None, discovered=None):
     issues = []
     projects = [] if layout.isolated else [Path.cwd(), *Path.cwd().parents]
     configs = []
@@ -1020,9 +1020,14 @@ def plugin_conflicts(layout, harnesses, version=None):
         path = layout.codex / 'hooks.json'
         if path.is_file() and 'superpowers' in read(path).lower():
             issues.append(str(path))
-    for root in {p for harness in harnesses for p in skill_roots(layout, harness)}:
-        for name in ('superpowers', 'using-superpowers'):
-            path = root / name
+    if discovered is None:
+        discovered = discover_skills(layout, harnesses, version)
+    roots = {p for harness in harnesses for p in skill_roots(layout, harness)}
+    for name in ('superpowers', 'using-superpowers'):
+        candidates = {root / name for root in roots}
+        for skills in discovered.values():
+            candidates.update(p.parent if p.name == 'SKILL.md' else p for p in skills.get(name, []))
+        for path in candidates:
             if exists(path) and not owned_marker(path):
                 issues.append(f'{path}: full bootstrap remains discoverable')
     instructions = []
@@ -1089,12 +1094,8 @@ def cleanup_old_instructions(layout, harnesses, plan, instruction_edit):
             warn(f'{ENV_VAR} is set in this process. This installer no longer sets it. Restart after removing unmarked launcher settings; old Windows setx values have no ownership record and are not silently erased.')
 
 
-def pi_skill_files(root, root_files=True, seen=None):
-    """Conservative discovery scan; follow directory links without looping.
-
-    Pi allows a declared name to differ from the directory. Ignore filters are
-    deliberately not evaluated: ambiguous duplicates require reconciliation.
-    """
+def skill_files(root, root_files=True, seen=None):
+    """Follow directory links without looping and stop at each skill."""
     seen = set() if seen is None else seen
     if not root.is_dir() or root.resolve() in seen:
         return
@@ -1107,7 +1108,7 @@ def pi_skill_files(root, root_files=True, seen=None):
         if path.name.startswith('.') or path.name == 'node_modules':
             continue
         if path.is_dir():
-            yield from pi_skill_files(path, False, seen)
+            yield from skill_files(path, False, seen)
         elif root_files and path.suffix == '.md' and path.is_file():
             yield path
 
@@ -1126,32 +1127,50 @@ def skill_roots(layout, harness):
         roots = [p / 'skills' for p in layout.antigravity_roots()] + [layout.home / '.agents' / 'skills']
         roots += [p / sub / 'skills' for p in projects for sub in ('.agents', '.agent', '_agents', '_agent')]
     else:
-        roots = [layout.home / '.agents' / 'skills', layout.claude / 'skills', layout.opencode / 'skills']
+        roots = [layout.home / '.agents/skills', layout.home / '.claude/skills', layout.claude / 'skills',
+                 layout.opencode / 'skills']
         roots += [p / sub / 'skills' for p in projects for sub in ('.agents', '.claude', '.opencode')]
         roots += [layout.opencode / 'skill'] + [p / '.opencode/skill' for p in projects]
     return list(dict.fromkeys(roots))
 
 
-def check_collision(layout, harness, name, target, removed):
+def discover_skills(layout, harnesses, version=None):
+    """Index nested skills once for the bootstrap audit and all public names."""
+    discovered = {}
+    for harness in set(harnesses) & {'opencode', 'pi'}:
+        skills = discovered[harness] = {}
+        for root in skill_roots(layout, harness):
+            root_files = harness == 'opencode' or root.parent.name != '.agents'
+            for path in skill_files(root, root_files):
+                # V2 derives IDs from paths. V1 and Pi accept a declared
+                # name. Without a version, audit both forms conservatively.
+                names = {path.parent.name if path.name == 'SKILL.md' else path.stem}
+                if harness == 'pi' or version is None or version[0] == 1:
+                    header = re.match(r'\A---\s*\n(.*?)\n---(?:\s|$)', read(path), re.S)
+                    if header:
+                        declared = re.search(r'^name:\s*[\'"]?([a-z0-9-]+)[\'"]?\s*(?:#.*)?$', header[1], re.M)
+                        if declared:
+                            names.add(declared[1])
+                for name in names:
+                    skills.setdefault(name, []).append(path)
+    return discovered
+
+
+def check_collision(layout, harness, name, target, removed, discovered=None):
     roots = skill_roots(layout, harness)
     candidates = [root / name for root in roots]
     if harness == 'claude':
         candidates += [root.parent / 'commands' / (name + '.md') for root in roots]
     if harness in ('opencode', 'pi'):
         candidates += [root / (name + '.md') for root in roots]
+        if discovered is None:
+            discovered = discover_skills(layout, {harness})
+        candidates += [p for p in discovered[harness].get(name, [])
+                       if p.parent != target and p.parent not in removed]
     if harness == 'pi':
         root_skill = layout.pi / 'skills' / 'SKILL.md'
         if root_skill.is_file():
             raise SetupError(f'Pi skill root {root_skill} prevents discovery of nested Lite entries; move it to its own skill directory.')
-        for root in roots:
-            for path in pi_skill_files(root, root.parent.name != '.agents'):
-                if path.parent == target or path.parent in removed:
-                    continue
-                text = read(path)
-                header = re.match(r'\A---\s*\n(.*?)\n---(?:\s|$)', text, re.S)
-                if header and (path.parent.name == name or re.search(
-                        r'^name:\s*[\'"]?' + re.escape(name) + r'[\'"]?\s*(?:#.*)?$', header[1], re.M)):
-                    candidates.append(path)
     for path in dict.fromkeys(candidates):
         if path.absolute() == target.absolute() or path in removed:
             continue
@@ -1172,10 +1191,12 @@ def prepare(args, layout, temp):
         selected &= set(old['harnesses'])
         if not selected:
             raise SetupError('No selected harness has an owned installation.')
-    version = opencode_version(args.opencode_version) if 'opencode' in selected and not args.uninstall else None
-    conflicts = [] if args.uninstall else plugin_conflicts(layout, selected, version)
-    if conflicts:
-        raise SetupError('Existing full bootstrap/plugin detected. Disable it in its harness first:\n  ' + '\n  '.join(conflicts))
+    if not args.uninstall:
+        version = opencode_version(args.opencode_version) if 'opencode' in selected else None
+        discovered = discover_skills(layout, selected, version)
+        conflicts = plugin_conflicts(layout, selected, version, discovered)
+        if conflicts:
+            raise SetupError('Existing full bootstrap/plugin detected. Disable it in its harness first:\n  ' + '\n  '.join(conflicts))
     plan = Plan(layout.store)
     legacy = legacy_entries(layout)
     if legacy:
@@ -1261,7 +1282,7 @@ def prepare(args, layout, temp):
             path = layout.entry(harness, name)
             if exists(path) and name not in prior.get('entries', {}):
                 raise SetupError(f'Refusing to overwrite unowned entry: {path}')
-            check_collision(layout, harness, name, path, legacy)
+            check_collision(layout, harness, name, path, legacy, discovered)
             content = entry_text(harness, name, skill, destination, major)
             if harness == 'claude':
                 stage = temp / ('claude-' + name + '.md')
