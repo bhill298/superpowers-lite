@@ -524,6 +524,30 @@ class InstallerTests(unittest.TestCase):
             self.run_cli('--migrate-legacy')
         self.assertTrue(p.exists())
 
+    def test_shell_cleanup_requires_migration(self):
+        shell = self.home / '.bashrc'
+        block = ('# superpowers-lite:env:begin\nexport OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1\n'
+                 '# superpowers-lite:env:end\n')
+        put(shell, block)
+        self.run_cli('--only', 'opencode')
+        self.assertEqual(shell.read_text(), block)
+        self.run_cli('--only', 'opencode', '--migrate-legacy')
+        self.assertEqual(shell.read_text(), '')
+
+    def test_uninstall_does_not_migrate_or_rewrite_unowned_files(self):
+        self.run_cli('--only', 'opencode')
+        legacy = self.home / '.agents/skills/old-skill' / lite.MARKER
+        put(legacy, json.dumps({'source': lite.REPO, 'installed': 'old'}))
+        fish = self.home / '.config/fish/conf.d/superpowers-lite.fish'
+        put(fish, f'set -gx {lite.ENV_VAR} 1\n')
+        path = self.layout.opencode / 'AGENTS.md'
+        note = b'<!-- superpowers-lite:old:begin -->\nKeep this.\n<!-- superpowers-lite:old:end -->\n'
+        path.write_bytes(path.read_bytes() + note)
+        self.run_cli('--only', 'opencode', '--uninstall')
+        self.assertTrue(legacy.exists())
+        self.assertEqual(fish.read_text(), f'set -gx {lite.ENV_VAR} 1\n')
+        self.assertEqual(path.read_bytes(), note)
+
     def test_name_length_and_harness_typo(self):
         with self.assertRaisesRegex(lite.SetupError, 'invalid final name'):
             self.run_cli('--name-prefix', 'x' * 64 + '-')

@@ -1062,7 +1062,7 @@ def plugin_conflicts(layout, harnesses, version=None, discovered=None):
     return sorted(set(issues))
 
 
-def cleanup_old_instructions(layout, harnesses, plan, instruction_edit):
+def cleanup_old_instructions(layout, harnesses, plan, instruction_edit, migrate_legacy):
     paths = []
     if 'codex' in harnesses:
         paths += [layout.codex / 'AGENTS.md', layout.codex / 'AGENTS.override.md']
@@ -1079,7 +1079,7 @@ def cleanup_old_instructions(layout, harnesses, plan, instruction_edit):
             edit = instruction_edit(path)
             newline = b'\r\n' if b'\r\n' in edit.data else b'\n'
             edit.data = re.sub(OLD_BLOCK_RE.pattern.encode(), newline, edit.data, flags=re.S)
-    if 'opencode' in harnesses:
+    if migrate_legacy and 'opencode' in harnesses:
         pattern = re.compile(rb'^# superpowers-lite:env:begin\r?\n.*?^# superpowers-lite:env:end(?:\r?\n|$)', re.M | re.S)
         for name in ('.profile', '.bashrc', '.zshenv', '.zshrc'):
             path = layout.home / name
@@ -1091,10 +1091,12 @@ def cleanup_old_instructions(layout, harnesses, plan, instruction_edit):
                 if new != old:
                     plan.add(path.resolve(), new, 'remove owned environment block', expected=before)
         fish = layout.home / '.config' / 'fish' / 'conf.d' / 'superpowers-lite.fish'
-        if fish.is_file() and read(fish).strip() == f'set -gx {ENV_VAR} 1':
-            plan.add(fish, None, 'remove owned environment file')
-        if os.environ.get(ENV_VAR):
-            warn(f'{ENV_VAR} is set in this process. This installer no longer sets it. Restart after removing unmarked launcher settings; old Windows setx values have no ownership record and are not silently erased.')
+        if fish.is_file() and not linked(fish):
+            before = fingerprint(fish)
+            if read(fish).strip() == f'set -gx {ENV_VAR} 1':
+                plan.add(fish, None, 'remove owned environment file', expected=before)
+    if 'opencode' in harnesses and os.environ.get(ENV_VAR):
+        warn(f'{ENV_VAR} is set in this process. This installer no longer sets it. Restart after removing unmarked launcher settings; old Windows setx values have no ownership record and are not silently erased.')
 
 
 def skill_files(root, root_files=True, seen=None):
@@ -1201,9 +1203,9 @@ def prepare(args, layout, temp):
         if conflicts:
             raise SetupError('Existing full bootstrap/plugin detected. Disable it in its harness first:\n  ' + '\n  '.join(conflicts))
     plan = Plan(layout.store)
-    legacy = legacy_entries(layout)
+    legacy = [] if args.uninstall else legacy_entries(layout)
     if legacy:
-        if not args.migrate_legacy or args.uninstall:
+        if not args.migrate_legacy:
             raise SetupError('Legacy shared install found. Use --migrate-legacy with every affected harness.')
         affected = set(HARNESSES) if layout.isolated else detected(layout) | ({'claude'} if any(p.parent == layout.claude / 'skills' for p in legacy) else set())
         if not affected <= selected:
@@ -1237,7 +1239,8 @@ def prepare(args, layout, temp):
         if key not in instructions:
             instructions[key] = InstructionEdit(path)
         return instructions[key]
-    cleanup_old_instructions(layout, selected, plan, instruction_edit)
+    if not args.uninstall:
+        cleanup_old_instructions(layout, selected, plan, instruction_edit, args.migrate_legacy)
     for harness in sorted(selected):
         prior = old['harnesses'].get(harness, {})
         tuning = copy.deepcopy(prior.get('tuning', {}))
