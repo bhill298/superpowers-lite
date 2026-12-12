@@ -201,6 +201,24 @@ Recovery rolls back an incomplete transaction, or completes backup archival for 
 
 ## Verification performed
 
+### Lite 2.3.0 with Superpowers 7.1.0
+
+The December 12, 2026 checks used temporary homes. The upgrade test started with Lite 2.2.2 and Superpowers 6.4.1, then installed all 13 entries for each of the five harnesses. With both OpenCode adapters, the dry run left the home unchanged, the second install made no changes, and uninstall with `--prune` removed the entries and unused bundles.
+
+| Check | Result |
+|---|---|
+| Ubuntu under WSL, Python 3.14.4 | All 129 tests passed |
+| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 124 tests. Four symlink checks and one POSIX permissions check skipped. All five ran on Ubuntu. |
+| Windows Git Bash and Ubuntu Bash | The pinned download installed successfully. The helpers separated same-name plans, extracted a single task, wrote a review diff and returned a failing test's exit code without changing the ledger. |
+| Codex 0.177.3 and Claude Code 2.1.341 | Ordinary prompts omitted the manual entries. Explicit invocation loaded the entry. Codex also read the override file and accepted the opt-in agent settings. |
+| OpenCode 1.19.6 on Windows and 2.5.1 on Ubuntu | Three stable entries, manual activation, global reminder and existing Claude rules preserved. The v2 check also exercised version detection. |
+| Pi 0.79.9 | Manual expansion worked with skill command discovery disabled, with and without a test delegation extension. Uninstall preserved existing rules and settings. |
+| Antigravity CLI 1.5.12 | All 13 commands expanded. The CLI read each private skill and the platform notes in full. Reinstall and uninstall passed. |
+
+The CLI checks used local mock providers or Pi's in-memory transport. The live-model evaluations below cover earlier releases. They weren't rerun for 2.3.0.
+
+### Earlier releases
+
 For 2.2.2, [the cross-model evaluation](tests/MODEL_COMPARISON_EVALUATION.md) records live Codex trials with GPT-6-Luna and GPT-5.6-Terra at medium effort. After targeted instruction fixes, Terra passed all 17 task objectives: 13 skill milestones, two manual-only controls, complete TDD, and complete delegated development through review, cleanup, and finishing. Minor Git-state/reporting inaccuracies remained. Both Luna versions still showed procedural misses in targeted long-workflow trials. These are individual samples, not reliability estimates or full projects for every skill.
 
 The 2.2.2 regression suite passed 117 tests on WSL Ubuntu; Windows ran 117 with five symlink-privilege skips and no failures. Native Codex, OpenCode v1, Claude, Pi, and Antigravity integration checks also passed. OpenCode v2 was not rerun because its optional local binary fixture was unavailable.

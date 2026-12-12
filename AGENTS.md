@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-This repository contains a Python 3.11+ installer for manually invoked Superpowers workflows in Codex, OpenCode, and Claude Code.
+This repository contains a Python 3.11+ installer for manually invoked Superpowers workflows in Codex, OpenCode, Claude Code, Pi, and Antigravity CLI.
 
 - `superpowers-lite.py`: the complete standard-library-only implementation, including configuration parsing, harness adapters, ownership tracking, and transactional installation/recovery.
 - `README.md`: installation, migration, configuration, and verification documentation.
