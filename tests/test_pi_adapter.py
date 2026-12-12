@@ -20,7 +20,10 @@ class PiTests(unittest.TestCase):
     def test_manual_entries_and_private_library_roundtrip(self):
         fixtures.put(self.layout.pi / 'settings.json', '{"enableSkillCommands":false,"other":42}\n')
         settings = (self.layout.pi / 'settings.json').read_bytes()
-        self.run_cli('--only', 'pi')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            lite.main(self.args + ['--only', 'pi'])
+        self.assertIn('pi: /skill:superpowers-brainstorming', output.getvalue())
         state = self.manifest()
         self.assertEqual(set(state['harnesses']), {'pi'})
         record = state['harnesses']['pi']
@@ -34,10 +37,11 @@ class PiTests(unittest.TestCase):
             self.assertIn('disable-model-invocation: true', body)
             self.assertIn('/tools/pi.md', body)
             self.assertIn('authorizes chaining', body)
+            self.assertIn('use a fallback only when the active skill explicitly provides one', body)
+            self.assertIn('stop at that step', body)
         notes = (bundle / 'tools/pi.md').read_text()
         self.assertIn('no built-in subagents', notes)
-        self.assertIn('stop at that step', notes)
-        self.assertIn('never substitute a different model', notes)
+        self.assertIn('Never substitute a different model', notes)
         before = self.snapshot(self.home)
         self.run_cli('--only', 'pi')
         self.assertEqual(before, self.snapshot(self.home))

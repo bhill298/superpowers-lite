@@ -110,11 +110,17 @@ class InstallerTests(unittest.TestCase):
         self.run_cli()
 
     def test_private_paths_and_bootstrap_omission(self):
+        put(self.source / 'package.json', json.dumps({
+            'version': '7.1.0', 'type': 'module', 'main': 'bootstrap.js',
+            'pi': {'extensions': ['./bootstrap.ts'], 'skills': ['./skills']},
+        }))
         self.run_cli('--skills', 'brainstorming')
         state = self.manifest()
         record = state['harnesses']['codex']
         self.assertEqual(len(record['entries']), 1)
         bundle = self.layout.store / 'bundles' / record['bundle']
+        self.assertEqual(json.loads((bundle / 'package.json').read_text()),
+                         {'version': '7.1.0', 'type': 'module'})
         self.assertTrue((bundle / 'skills' / 'writing-skills' / 'SKILL.md').exists())
         self.assertFalse((bundle / 'skills' / 'using-superpowers' / 'SKILL.md').exists())
         self.assertFalse((bundle / 'skills' / 'diagnosing-superpowers').exists())
@@ -665,6 +671,8 @@ class RefUpdateTests(unittest.TestCase):
         self.assertFalse((self.base / '.superpowers-lite-ref.lock').exists())
 
     def test_prose_update_runs_installation_checks_and_only_changes_pin(self):
+        put(self.previous / 'package.json', '{"version":"7.0.0","type":"module"}')
+        put(self.candidate / 'package.json', '{"version":"7.1.0","type":"module"}')
         path = self.candidate / 'skills/brainstorming/SKILL.md'
         put(path, path.read_text() + '\nClarify the desired outcome with the user.\n')
         self.update()
@@ -692,6 +700,11 @@ class RefUpdateTests(unittest.TestCase):
     def test_changed_helper_is_reported(self):
         put(self.candidate / 'skills/brainstorming/scripts/helper', '#!/bin/sh\necho changed\n')
         self.assert_rejected('Changed helper')
+
+    def test_node_module_type_change_requires_review(self):
+        put(self.previous / 'package.json', '{"type":"module"}')
+        put(self.candidate / 'package.json', '{"type":"commonjs"}')
+        self.assert_rejected('Changed helper or non-prose asset requires review: package.json')
 
     def test_new_helper_requires_review(self):
         put(self.candidate / 'skills/brainstorming/scripts/new-helper', '#!/bin/sh\necho new\n')

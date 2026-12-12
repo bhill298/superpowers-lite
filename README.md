@@ -1,4 +1,4 @@
-﻿# Superpowers Lite 2.2
+﻿# Superpowers Lite 2.3
 
 One Python installer for manually starting Superpowers workflows in Codex, OpenCode, Claude Code, Pi, and Antigravity CLI, with skill chaining authorized inside that workflow. A short global reminder reinforces required handoffs and cleanup after explicit invocation. No startup bootstrap or session hook is installed.
 
@@ -54,7 +54,9 @@ The full supporting skill library lives outside discovery roots, under `~/.local
 
 By default, Lite installs a short instruction block that applies only after you explicitly start a Lite workflow. It asks the agent to read complete skill instructions, track required stages and handoffs, load required finishing skills, and check verification/cleanup before claiming completion. It preserves user stopping points and approval gates. A matching task alone does not authorize starting a workflow, and subagents are told to complete their assigned task rather than restart the whole process.
 
-Version 2.2.2 clarifies complete reads after truncation, keeping temporary workflow reports out of commits, and checking that required workspace cleanup actually removed the directory. Its Codex adapter also distinguishes explicit model overrides from model inheritance, so an override allowlist does not imply that the active model is unavailable to children. Rerun the installer with your desired harness/skill selection to update the managed instructions, then restart sessions.
+Version 2.3.0 uses [Superpowers 7.1.0](https://github.com/obra/superpowers/releases/tag/v7.1.0). Several steps in subagent-driven development now live in separate reference files, including the branch check and final review. Lite tells the agent to read those when the workflow calls for them and use the workspace path the helper prints. Two plans named `plan.md` can have different workspaces in the same checkout.
+
+To upgrade, rerun the installer with your desired harnesses and `--skills` selection, then restart those sessions. The three default entry names are unchanged.
 
 | Harness | Global instruction file |
 |---|---|
@@ -81,7 +83,7 @@ Instruction loading follows [Codex's global-file precedence](https://learn.chatg
 
 ## Source and configuration decisions
 
-The script's `DEFAULT_REF` constant selects the pinned default source. The original reviewed baseline is Superpowers commit `5bf4e78011075bcfc0dc295f0724994cd123ee71` (upstream plugin version 6.4.1). One-off source overrides are explicit:
+The script's `DEFAULT_REF` selects the pinned source. Lite 2.3.0 ships with [Superpowers 7.1.0 at `522986d`](https://github.com/obra/superpowers/commit/522986dabe61efd8bee711a6ffe30df679cf6195). To use a different source for one run, pass `--ref` or `--source`.
 
 ```text
 python superpowers-lite.py --ref <commit-or-tag> --dry-run
@@ -99,7 +101,9 @@ python superpowers-lite.py --update-default-ref
 
 This mode accepts only the optional `--dry-run` flag. It downloads both revisions, checks compatibility, and exercises fresh install, update, repeated update, and uninstall in temporary homes for all five harnesses and both OpenCode adapters. It does not run upstream helpers or native harnesses. On success it atomically replaces only the `DEFAULT_REF` value, preserving the script's other bytes and permission bits. Existing installations are unchanged; run a normal installation afterward to update them.
 
-The compatibility check allows workflow prose changes, static diagrams, and new prose-only Markdown resources. It rejects removed bundled files, unsupported skill metadata, changed or added helper/non-prose assets, changed executable/example code blocks, changed template substitutions, and new unresolved local or `superpowers:` skill references. Existing unresolved references do not by themselves block an update. Failures exit nonzero, report the affected files or validation error, and leave the pin unchanged. A rejection means the change needs manual compatibility review; it is not necessarily proof of an upstream defect. There is no override flag.
+The compatibility check allows workflow prose changes, static diagrams, and new prose-only Markdown resources. The private library keeps just the version and module type from upstream's `package.json` for the visual companion and graph renderer. A version bump is fine. A change to the module type needs review.
+
+The check rejects removed bundled files, unsupported skill metadata, changed or added helpers and other non-prose assets, changed executable/example code blocks, changed template substitutions, and new unresolved local or `superpowers:` skill references. Existing unresolved references do not by themselves block an update. Failures exit nonzero, report the affected files or validation error, and leave the pin unchanged. There's no override flag.
 
 This is an installer-compatibility check, not a semantic audit of workflow prose or a guarantee of model behavior. Changed helper implementations require review even if their interfaces happen to remain compatible. Concurrent ref updaters are excluded by a sibling `.superpowers-lite-ref.lock`; after an interrupted updater, ensure it is no longer running before removing that stale lock and retrying.
 
@@ -123,7 +127,9 @@ Effort works independently of model. These preferences persist across Lite updat
 
 Install only the Pi adapter with `python superpowers-lite.py --only pi`, then restart Pi or run `/reload`. Invoke entries with `/skill:superpowers-brainstorming <task>` and the other names in the table above. Support is verified against Pi 0.79.9. Pi's `enableSkillCommands: false` hides interactive command discovery but still permits a manually typed `/skill:<name>`. Lite leaves this preference and other Pi settings unchanged. After adding Pi, use installer 2.2 or newer for updates/uninstall; earlier versions do not recognize Pi ownership records.
 
-Pi has no built-in subagent tool. An installed extension can supply one, such as Pi's [reference subagent extension](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/examples/extensions/subagent). Lite supplies tool guidance, but does not install an extension, agent roles, model settings, or a separate orchestration engine. The agent must use the actual extension's schema and available roles; different extensions are not interchangeable. Required independent reviews need a suitable reviewer role, and implementation needs a worker with the necessary tools. If a required capability is missing, the guidance tells the agent to report the blocker rather than invent a tool or substitute self-review. This also applies to skills that delegate only part of their workflow, such as plan review.
+Pi 0.79.9 has no built-in subagent tool. An installed extension can supply one, such as Pi's [reference subagent extension](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/examples/extensions/subagent). Lite leaves extensions, roles and model settings up to you. Check that your extension has the tools and roles the workflow needs.
+
+Without a subagent tool, upstream's `executing-plans` allows an inline implementation and a separate self-review, which the agent should disclose. If you ask for an independent review or the workflow requires one, Lite tells the agent to stop and explain what's missing.
 
 For extensions without resume support, the guidance permits a fresh isolated worker with the previous report and remaining findings. That loses the original worker's private context. Explicit model constraints must be preserved; an unsupported override is not permission to switch models. These instructions need model compliance and do not guarantee that every third-party extension can execute every upstream workflow.
 
@@ -214,7 +220,17 @@ Version 2.1 reminder checks: 90 portable tests passed on WSL Linux; Windows pass
 
 Run the portable regression suite with `python -m unittest discover -s tests -v`. It generates its own temporary source fixtures and requires no downloads or installed harnesses. Native file-symlink tests skip on Windows when the process lacks symlink privileges; run the suite on Linux/WSL to exercise them.
 
-Optional integration scripts are `tests/native_harness_checks.py`, `tests/upstream_linux_check.py`, and `tests/v2_native_check.py`. The native harness checks use `.superpowers-review/upstream` by default, or accept `--source <checkout>`; the v2 check additionally requires a Linux OpenCode executable at `.superpowers-review/opencode-v2-bin/opencode`. These fixtures and generated reports are intentionally untracked. The Linux helper check downloads the pinned upstream archive and requires Bash and Git. Historical review reports and binary integrity records are not included in this checkout.
+The optional native checks use an upstream checkout at `.superpowers-review/upstream`. You can pass `--source <checkout>` to `tests/native_harness_checks.py`. The separate `tests/v2_native_check.py` also needs a Linux OpenCode executable at `.superpowers-review/opencode-v2-bin/opencode`. The fixtures and reports are untracked.
+
+The helper check downloads the pinned archive, installs it in a temporary home and runs the plan helpers in a disposable Git repository. Run the command for your platform.
+
+```sh
+# Linux or WSL
+python3 tests/upstream_linux_check.py
+
+# Windows with Git Bash
+python tests/upstream_linux_check.py --git-bash "C:/Program Files/Git/bin/bash.exe"
+```
 
 Pi has a separate offline native SDK check:
 

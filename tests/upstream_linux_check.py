@@ -1,4 +1,5 @@
-"""Exercise pinned upstream download/install/helpers on the native Linux filesystem."""
+"""Exercise the pinned helpers on Linux or with Git Bash on Windows."""
+import argparse
 import contextlib
 import io
 import json
@@ -13,51 +14,86 @@ from lite_test_support import lite
 
 
 def command(argv, cwd):
-    result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run(argv, cwd=cwd, capture_output=True, encoding='utf-8')
     if result.returncode:
         raise AssertionError(f'{argv}: {result.returncode}\n{result.stdout}\n{result.stderr}')
     return result.stdout
 
 
 def main():
-    assert os.name == 'posix', 'Run this check under WSL/Linux'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--git-bash', type=Path, help='path to Git for Windows bin/bash.exe')
+    args = parser.parse_args()
+    shell = []
+    if os.name == 'nt':
+        if not args.git_bash or not args.git_bash.is_file():
+            parser.error('On Windows, specify --git-bash with the path to Git for Windows bin/bash.exe')
+        shell = [str(args.git_bash.resolve())]
+        utilities = args.git_bash.resolve().parents[1] / 'usr/bin'
+        os.environ['PATH'] = str(utilities) + os.pathsep + os.environ['PATH']
+    os.environ['GIT_CONFIG_GLOBAL'] = os.devnull
     with tempfile.TemporaryDirectory(prefix='lite-upstream-') as temp:
         base = Path(temp)
         home = base / 'home with spaces'
         with contextlib.redirect_stdout(io.StringIO()) as log:
-            lite.main(['--home', str(home), '--only', 'codex,opencode,claude', '--opencode-version', '1'])
+            lite.main(['--home', str(home), '--only', ','.join(lite.HARNESSES), '--opencode-version', '1'])
         layout = lite.Layout(str(home))
         state = json.loads(layout.manifest.read_text())
         record = state['harnesses']['codex']
         assert record['provenance']['git_commit'] == lite.DEFAULT_REF
         bundle = layout.store / 'bundles' / record['bundle']
         assert lite.fingerprint(bundle) == record['bundle']
+        for relative in ('brainstorming/builder-check-prompt.md',
+                         'subagent-driven-development/references/branch-guard.md',
+                         'subagent-driven-development/references/preflight.md',
+                         'subagent-driven-development/references/final-review.md',
+                         'writing-skills/references/discovery.md'):
+            assert (bundle / 'skills' / relative).is_file(), relative
         repo = base / 'work project'
         repo.mkdir()
         command(['git', 'init', '-q', str(repo)], base)
         command(['git', 'config', 'user.name', 'Installer test'], repo)
         command(['git', 'config', 'user.email', 'installer-test@example.invalid'], repo)
         plan = repo / 'plan.md'
-        plan.write_text('# Plan\n\n## Task 1: Verify installation\n\n- [ ] Run deterministic check.\n')
+        plan.write_text('# Plan\n\n## Task 1: Verify installation\n\n- [ ] Run deterministic check.\n'
+                        '\n## Task 2: Separate task\n\n- [ ] Another check.\n')
         command(['git', 'add', 'plan.md'], repo)
         command(['git', 'commit', '-q', '-m', 'fixture'], repo)
         scripts = bundle / 'skills' / 'executing-plans' / 'scripts'
-        started = command([str(scripts / 'task-start'), str(plan), '1'], repo)
-        assert 'brief:' in started and 'base:' in started, started
+        sdd = bundle / 'skills/subagent-driven-development/scripts'
+        started = command([*shell, (scripts / 'task-start').as_posix(), plan.as_posix(), '1'], repo)
         base_commit = command(['git', 'rev-parse', 'HEAD'], repo).strip()
+        assert f'base: {base_commit}' in started, started
+        brief = Path(started.splitlines()[0].removeprefix('brief: '))
+        workspace = brief.parent
+        assert workspace == repo / '.superpowers/sdd/plan', started
+        assert 'Run deterministic check.' in brief.read_text() and 'Separate task' not in brief.read_text()
+        second = repo / 'other/plan.md'
+        second.parent.mkdir()
+        second.write_text('# Other plan\n')
+        other = command([*shell, (sdd / 'sdd-workspace').as_posix(), '-C', repo.as_posix(), 'other/plan.md'], base)
+        assert Path(other.strip()) != workspace and Path(other.strip()).is_dir()
         (repo / 'result.txt').write_text('implementation fixture\n')
         command(['git', 'add', 'result.txt'], repo)
         command(['git', 'commit', '-q', '-m', 'implementation'], repo)
-        done = command([str(scripts / 'task-done'), str(plan), '1', base_commit, '--', 'printf', 'tests passed\n'], repo)
+        finish = [*shell, (scripts / 'task-done').as_posix(), plan.as_posix()]
+        done = command([*finish, '1', base_commit, '--', 'printf', 'tests passed\\n'], repo)
         assert 'Task 1: complete' in done, done
-        helper = bundle / 'skills' / 'subagent-driven-development' / 'scripts' / 'review-package'
-        review = command([str(helper), str(plan), base_commit, 'HEAD'], repo)
-        failed = subprocess.run([str(scripts / 'task-done'), str(plan), '2', base_commit, '--', 'bash', '-c', 'echo failed; exit 7'], cwd=repo, text=True, capture_output=True)
+        ledger = (workspace / 'progress.md').read_text(encoding='utf-8')
+        assert 'Task 1: complete' in ledger and 'tests passed' in ledger
+        helper = sdd / 'review-package'
+        review = command([*shell, helper.as_posix(), plan.as_posix(), base_commit, 'HEAD'], repo)
+        package, = workspace.glob('review-*.diff')
+        assert '+implementation fixture' in package.read_text(encoding='utf-8')
+        failed = subprocess.run([*finish, '2', base_commit, '--', 'bash', '-c', 'echo failed; exit 7'],
+                                cwd=repo, encoding='utf-8', capture_output=True)
         assert failed.returncode == 7 and 'NOT recorded' in failed.stderr, failed
+        assert (workspace / 'progress.md').read_text(encoding='utf-8') == ledger
+        assert lite.fingerprint(bundle) == record['bundle']
         print(json.dumps({'platform': sys.platform, 'python': sys.version.split()[0], 'commit': lite.DEFAULT_REF,
                           'download_install': 'passed', 'task_start': started.strip(), 'task_done': done.strip(),
                           'review_package': review.strip(), 'failed_test_exit_preserved': failed.returncode,
-                          'all_helpers_directly_executable': True}, indent=2))
+                          'distinct_plan_workspaces': True, 'git_bash': bool(shell)}, indent=2))
 
 
 if __name__ == '__main__':

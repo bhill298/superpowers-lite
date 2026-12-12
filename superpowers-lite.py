@@ -30,10 +30,10 @@ if sys.version_info < (3, 11):
     raise SystemExit('Python 3.11 or newer is required for validated TOML configuration.')
 import tomllib
 
-VERSION = '2.2.2'
+VERSION = '2.3.0'
 SCHEMA = 3
 REPO = 'obra/superpowers'
-DEFAULT_REF = '5bf4e78011075bcfc0dc295f0724994cd123ee71'
+DEFAULT_REF = '522986dabe61efd8bee711a6ffe30df679cf6195'
 DEFAULT_SKILLS = ['brainstorming', 'writing-plans', 'subagent-driven-development']
 NEVER_INSTALL = {'using-superpowers', 'diagnosing-superpowers'}
 MARKER = '.superpowers-lite.json'
@@ -46,7 +46,7 @@ WORKFLOW_GUIDANCE = '''## Superpowers Lite: explicitly started workflows
 
 Apply this section only after the user explicitly starts a Superpowers Lite workflow, and only within that task. Otherwise do not load or start Superpowers skills. A matching task alone is not authorization.
 
-Read the active entry's full private skill and platform notes. Read required skill files separately. Check for truncated output and read any missing sections in smaller chunks. Keep a short checklist of the workflow's required stages, skill handoffs, verification, cleanup, and user decision gates.
+Read the active entry's full private skill and platform notes. Read required skill files separately, including any linked instructions the skill tells you to follow. Check for truncated output and read any missing sections in smaller chunks. Keep a short checklist of the workflow's required stages, skill handoffs, verification, cleanup, and user decision gates.
 
 When the workflow requires another Superpowers skill, read its full SKILL.md using the active entry's private-library mapping and follow it before proceeding. Do not substitute memory, a summary, or an improvised equivalent. A required finishing skill is part of the workflow, even after implementation and reviews pass.
 
@@ -379,7 +379,7 @@ TOOL_NOTES = {
     'opencode1': 'Use task with subagent_type "general" for subagents; todowrite for todos; read for files; bash for shell commands. Follow the actual exposed tool schemas.',
     'opencode2': 'Use subagent with agent "general" for subagents, read for files, and shell for shell commands. Keep a Markdown checklist when no todo tool is exposed. Follow the actual exposed tool schemas.',
     'claude': 'Use Agent (or Task on older versions) with general-purpose for subagents and the available native task/todo tools. Respect the actual tool schemas and nested-agent limits of this version.',
-    'pi': 'Use Pi read, bash, edit, and write tools according to their actual schemas. Keep a Markdown checklist when no task/todo tool is exposed. Pi has no built-in subagents; an installed extension may expose a delegation tool such as subagent. Inspect the available tool description, supported modes, and configured agent roles before calling it; do not assume Codex, Claude, or OpenCode tool names or arguments. Use isolated child context for implementation/review tasks and pass the task brief, project directory, required private skill paths, and report contract explicitly. Use only supported model/effort controls and preserve explicit user constraints; never substitute a different model when a requested override fails. For fix rounds, use the extension\'s resume facility if available; otherwise send a fresh isolated worker the prior report and precise remaining findings, without claiming it resumed. If a required delegation or independent review cannot be performed with the available tools/roles, stop at that step and explain which capability is missing. Do not simulate subagents by doing their work yourself or silently replace independent review with self-review. Lite does not install extensions or agent definitions.',
+    'pi': 'Use Pi read, bash, edit, and write tools according to their actual schemas. Keep a Markdown checklist when no task/todo tool is exposed. Pi has no built-in subagents. An installed extension may expose a delegation tool such as subagent. Inspect the available tool description, supported modes, and configured agent roles before calling it. Use isolated child context for implementation/review tasks and pass the task brief, project directory, required private skill paths, and report contract explicitly. Use only supported model/effort controls and preserve explicit user constraints. Never substitute a different model when a requested override fails. For fix rounds, use the extension\'s resume facility if available. Otherwise send a fresh isolated worker the prior report and precise remaining findings, without claiming it resumed. Lite does not install extensions or agent definitions.',
     'antigravity': 'Use the native tools exposed to Antigravity CLI. Follow the actual exposed tool schemas. Launch separate subagents using the provided tools when supported.',
 }
 
@@ -405,6 +405,18 @@ def build_bundle(root, temp):
         p.write_text(text + '\n', encoding='utf-8')
     if (root / 'LICENSE').is_file():
         shutil.copyfile(root / 'LICENSE', bundle / 'LICENSE')
+    # The visual companion reads its version here. render-graphs.js needs
+    # the module type. Leave package entry points and Pi registration out.
+    manifest = root / 'package.json'
+    if manifest.is_file():
+        package = load_json(read(manifest))
+        if not isinstance(package, dict):
+            raise SetupError(f'{manifest}: expected a package object')
+        metadata = {k: package[k] for k in ('version', 'type') if k in package}
+        if not all(isinstance(v, str) for v in metadata.values()):
+            raise SetupError(f'{manifest}: version and type must be strings')
+        if metadata:
+            (bundle / 'package.json').write_bytes(json_bytes(metadata))
     return bundle, fingerprint(bundle), available
 
 
@@ -423,8 +435,9 @@ def entry_text(harness, name, skill, bundle, major):
         f'The user explicitly started `{skill}`. Read `{(base / skill / "SKILL.md").as_posix()}` completely and follow its body.',
         f'Before dispatching subagents or tracking tasks, read `{(bundle / "tools" / (tool + ".md")).as_posix()}`. Actual tool schemas take precedence over examples in upstream references.',
         f'This invocation authorizes chaining into other Superpowers skills required by this workflow. For `superpowers:<skill>` or an upstream skill name, read `{base.as_posix()}/<skill>/SKILL.md` directly and follow its body. Do not invoke another skill tool or ask the user to invoke each dependency.',
-        'Treat upstream frontmatter as descriptive metadata, not authorization to auto-start workflows. Do not load using-superpowers or diagnosing-superpowers.',
-        f'Resolve supporting files and scripts relative to the upstream skill directory being read: start with `{(base / skill).as_posix()}/`. These are the canonical paths, regardless of the entry-point directory reported by the harness. Preserve the user\'s project working directory when running scripts; use absolute script paths.',
+        'Treat upstream frontmatter as descriptive metadata. Skip the using-superpowers and diagnosing-superpowers bootstrap skills. Platform references under using-superpowers/references/ are available when needed.',
+        f'The initial private skill directory is `{(base / skill).as_posix()}/`. Read required references in full when directed. Resolve Markdown links relative to the file containing them and scripts/ paths relative to the skill directory, even in a reference file. Run helpers by absolute path from the project working tree. Use the workspace path printed by sdd-workspace for this plan, including during cleanup.',
+        'Without a subagent tool, use a fallback only when the active skill explicitly provides one and the user permits it. Disclose any self-review. If the workflow or user requires independent review or delegation and it is unavailable, stop at that step and explain what is missing.',
         'On Windows run shell helpers with Git Bash or WSL; on Linux use Bash. When using WSL, translate Windows paths with wslpath and use the Linux project path. Git workflows need Git and standard shell utilities. The optional brainstorming visual server needs Node. Check prerequisites before using the relevant feature.',
         'Keep this authorization scoped to the requested workflow. Do not start unrelated Superpowers workflows on later requests without another explicit invocation.',
     ]
@@ -1339,6 +1352,13 @@ def compatibility_issues(previous, candidate):
         earlier = old.get(name)
         if earlier and fingerprint(earlier) == fingerprint(path):
             continue
+        if name == 'package.json' and earlier:
+            # Only a version bump in the generated Node metadata is benign.
+            before, after = load_json(read(earlier)), load_json(read(path))
+            before.pop('version', None)
+            after.pop('version', None)
+            if before == after:
+                continue
         if path.suffix != '.md':
             if name != 'LICENSE':
                 issues.append(f'{"Changed" if earlier else "Added"} helper or non-prose asset requires review: {name}')
@@ -1510,7 +1530,7 @@ def main(argv=None):
             plan.apply(lock=lock)
         if not args.uninstall:
             for harness in sorted(selected):
-                prefix = '$' if harness == 'codex' else '/'
+                prefix = {'codex': '$', 'pi': '/skill:'}.get(harness, '/')
                 print(harness + ': ' + '  '.join(prefix + n for n in state['harnesses'][harness]['entries']))
         print('Restart affected harness sessions. Managed workflow reminders apply only after explicit invocation; no bootstrap hooks are installed.')
     return 0
