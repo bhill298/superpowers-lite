@@ -1,6 +1,7 @@
 """Native OpenCode V2 API probes under WSL, confined to a temporary HOME."""
 import contextlib
 import base64
+import http.server
 import io
 import json
 import os
@@ -9,8 +10,10 @@ import subprocess
 import socket
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
+from unittest.mock import patch
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
@@ -25,15 +28,24 @@ def main():
         project = root / 'project'
         project.mkdir()
         subprocess.run(['git', 'init', '-q', str(project)], check=True)
-        with contextlib.redirect_stdout(io.StringIO()):
-            lite.main(['--home', str(home), '--source', str(BASE / '.superpowers-review' / 'upstream'),
-                       '--only', 'opencode', '--opencode-version', '2'])
         env = os.environ.copy()
-        for key in ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION', lite.ENV_VAR]:
+        for key in ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION',
+                    'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT', lite.ENV_VAR]:
             env.pop(key, None)
         env.update({'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config'), 'XDG_DATA_HOME': str(home / '.local/share'),
                     'XDG_STATE_HOME': str(home / '.local/state'), 'XDG_CACHE_HOME': str(home / '.cache'),
                     'OPENCODE_DISABLE_MODELS_FETCH': '1', 'OPENCODE_PASSWORD': 'local-test-only', 'OPENCODE_SERVER_PASSWORD': 'local-test-only'})
+        env['PATH'] = str(binary.parent) + os.pathsep + env['PATH']
+        layout = lite.Layout(home)
+        layout.claude.mkdir(parents=True)
+        (layout.claude / 'CLAUDE.md').write_text('FIXTURE_EXISTING_CLAUDE_RULE\n')
+        with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()):
+            version_tuple = lite.opencode_version(None)
+            lite.main(['--home', str(home), '--source', str(BASE / '.superpowers-review' / 'upstream'),
+                       '--only', 'opencode'])
+        assert lite.load_manifest(layout)['harnesses']['opencode']['opencode_major'] == 2
+        version = subprocess.run([str(binary), '--version'], cwd=project, env=env,
+                                 capture_output=True, text=True, check=True).stdout.strip()
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -62,15 +74,60 @@ def main():
                 if time.monotonic() > deadline:
                     raise AssertionError('V2 skills did not become available')
                 time.sleep(0.2)
-            check(api, home)
+            result = check(api, home, version)
         finally:
             try:
                 (BASE / '.superpowers-review' / 'v2-native-files.log').write_text('\n'.join(p.read_text(errors='replace') for p in home.rglob('*.log')))
             finally:
                 cleanup.close()
+        if version_tuple >= (2, 3, 1):
+            check_instructions(binary, env, project, layout)
+            result['global_guidance_and_claude_fallback'] = 'localhost mock'
+        (BASE / '.superpowers-review' / 'v2-linux-native-results.json').write_text(json.dumps(result, indent=2))
+        print(json.dumps(result, indent=2))
 
 
-def check(api, home):
+def check_instructions(binary, env, project, layout):
+    captured = []
+
+    class Fixture(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            captured.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            chunks = [{'id': 'mock', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'fixture',
+                       'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+                      for delta, finish in [({'role': 'assistant', 'content': 'OK'}, None), ({}, 'stop')]]
+            data = (''.join('data: ' + json.dumps(chunk) + '\n\n' for chunk in chunks) + 'data: [DONE]\n\n').encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as mock:
+        cfg = layout.config('opencode')
+        data = json.loads(cfg.read_text())
+        data['providers'] = {'lite': {'name': 'Lite', 'env': ['LITE_MOCK'],
+                                      'package': '@opencode/ai/providers/openai-compatible',
+                                      'settings': {'baseURL': f'http://127.0.0.1:{mock.server_port}/v1'},
+                                      'models': {'fixture': {'name': 'Fixture'}}}}
+        cfg.write_text(json.dumps(data))
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        try:
+            subprocess.run([str(binary), 'run', '--model', 'lite/fixture', 'Explain a basic function.'],
+                           cwd=project, env={**env, 'LITE_MOCK': 'local-fixture-only'},
+                           capture_output=True, timeout=45, check=True)
+        finally:
+            mock.shutdown()
+    requests = [json.dumps(body) for body in captured]
+    assert any('Superpowers Lite: explicitly started workflows' in raw and
+               'FIXTURE_EXISTING_CLAUDE_RULE' in raw for raw in requests), 'Missing global instructions'
+    assert all('superpowers-brainstorming' not in raw for raw in requests), 'Manual skill advertised'
+
+
+def check(api, home, version):
     project = home.parent / 'project'
     runs = [api('GET', '/api/skill')['data'] for _ in range(3)]
     entries = [e for e in runs[0] if e['name'].startswith('superpowers-')]
@@ -83,11 +140,9 @@ def check(api, home):
     api('POST', f'/api/experimental/session/{session["id"]}/skill', {'id': entry['id'], 'resume': False})
     messages = api('GET', f'/api/session/{session["id"]}/message')
     assert 'The user explicitly started' in json.dumps(messages), messages
-    result = {'version': '2.0.16', 'entries': canonical, 'autoinvoke_false': True,
-              'stable_across_three_loads': True, 'explicit_activation_expands_entry': True,
-              'model_inference': False}
-    (BASE / '.superpowers-review' / 'v2-linux-native-results.json').write_text(json.dumps(result, indent=2))
-    print(json.dumps(result, indent=2))
+    return {'version': version, 'entries': canonical, 'autoinvoke_false': True,
+            'stable_across_three_loads': True, 'explicit_activation_expands_entry': True,
+            'model_inference': False}
 
 
 if __name__ == '__main__':

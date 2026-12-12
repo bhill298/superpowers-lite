@@ -67,8 +67,16 @@ def main():
             captured.append({'path': self.path, 'body': body})
             parts = [{'text': 'FIXTURE_OK'}]
             if body.get('tools') and action_index < len(actions):
-                name, arguments = actions[action_index]
+                path = actions[action_index]
                 action_index += 1
+                tools = {fn['name'] for group in body['tools']
+                         for fn in group.get('functionDeclarations', [])}
+                if 'read_file' in tools:
+                    name, arguments = 'read_file', {'Path': str(path)}
+                else:
+                    name, arguments = 'view_file', {'AbsolutePath': str(path),
+                                                    'toolSummary': 'Skill instructions',
+                                                    'toolAction': 'Reading skill instructions'}
                 parts = [{'functionCall': {'name': name, 'args': arguments}}]
             response = {'candidates': [{'content': {'role': 'model', 'parts': parts},
                                          'finishReason': 'STOP', 'index': 0}],
@@ -115,8 +123,7 @@ def main():
                 nonlocal action_index
                 captured.clear()
                 action_index = 0
-                actions[:] = [('view_file', {'AbsolutePath': str(path), 'toolSummary': 'Skill instructions',
-                                            'toolAction': 'Reading skill instructions'}) for path in paths]
+                actions[:] = paths
                 r = subprocess.run([exe, '-p', prompt, '--output-format', 'json', '--print-timeout', '30s'],
                                    cwd=project, env=env, stdin=subprocess.DEVNULL,
                                    capture_output=True, text=True, encoding='utf-8', timeout=45)
@@ -138,7 +145,7 @@ def main():
                              for part in content.get('parts', []) if 'functionResponse' in part]
                 received = '\n'.join(strings(responses))
                 assert action_index == len(paths), 'Did not issue every planned read'
-                # Native view_file numbers lines. Every nonempty source line must
+                # Some versions number lines. Every nonempty source line must
                 # appear in its actual tool responses, not just the request path.
                 for path in paths:
                     missing = [line.strip() for line in path.read_text(encoding='utf-8').splitlines()

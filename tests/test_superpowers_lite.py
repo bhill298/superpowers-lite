@@ -249,6 +249,20 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(self.layout.config('opencode').exists())
         self.assertIn('opencode/autoinvoke: false', (self.layout.entry('opencode', 'superpowers-brainstorming') / 'SKILL.md').read_text())
 
+    def test_opencode_version_output_with_and_without_prefix(self):
+        with patch.object(lite.shutil, 'which', return_value='opencode'), patch.object(lite.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            for output, version in [('1.18.30', (1, 18, 30)), ('opencode v2.5.1\n', (2, 5, 1)), ('2.0.4', (2, 0, 4))]:
+                run.return_value.stdout = output
+                self.assertEqual(lite.opencode_version(None), version)
+            for output in ('opencode v2.0.3', '1.18.29', 'opencode v3.0.0'):
+                run.return_value.stdout = output
+                with self.assertRaises(lite.SetupError):
+                    lite.opencode_version(None)
+        for override in ('2.0.3', '1.18.29', '3', '2.3', ''):
+            with self.assertRaises(lite.SetupError):
+                lite.opencode_version(override)
+
     def test_toml_layouts_and_effort_only(self):
         cfg = self.layout.config('codex')
         put(cfg, 'features.other = true\nmodel_instructions = """\n[features]\nmulti_agent = false\n"""\n[agents]\nenabled = false\n')
@@ -257,13 +271,22 @@ class InstallerTests(unittest.TestCase):
         parsed = lite.tomllib.loads(cfg.read_text())
         self.assertEqual(parsed['model_instructions'], original['model_instructions'])
         self.assertTrue(parsed['features']['other'])
-        self.assertTrue(parsed['features']['multi_agent'])
+        self.assertNotIn('multi_agent', parsed['features'])
         self.assertTrue(parsed['agents']['enabled'])
         self.assertEqual(parsed['agents']['default_subagent_reasoning_effort'], 'high')
         self.run_cli()
         self.assertEqual(parsed, lite.tomllib.loads(cfg.read_text()))
         self.run_cli('--uninstall', '--only', 'codex')
         self.assertEqual(lite.tomllib.loads(cfg.read_text()), original)
+
+    def test_explicit_legacy_multi_agent_setting_is_restored(self):
+        cfg = self.layout.config('codex')
+        put(cfg, 'features.multi_agent = false\n')
+        self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
+        self.run_cli('--only', 'codex')
+        self.assertTrue(lite.tomllib.loads(cfg.read_text())['features']['multi_agent'])
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertEqual(lite.tomllib.loads(cfg.read_text()), {'features': {'multi_agent': False}})
 
     def test_inline_toml_preserves_original_values(self):
         cfg = self.layout.config('codex')
@@ -285,7 +308,7 @@ class InstallerTests(unittest.TestCase):
         except OSError:
             self.skipTest('File symlinks require privileges on this platform')
         self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
-        self.assertTrue(lite.tomllib.loads(target.read_text())['features']['multi_agent'])
+        self.assertTrue(lite.tomllib.loads(target.read_text())['agents']['enabled'])
         self.run_cli('--only', 'codex')
         self.run_cli('--only', 'codex', '--uninstall')
         self.assertTrue(cfg.is_symlink())

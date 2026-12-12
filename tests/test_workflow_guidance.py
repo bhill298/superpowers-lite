@@ -159,7 +159,28 @@ class InstructionTests(unittest.TestCase):
         self.assertEqual(fallback.read_text(), '# Existing shared rules\n')
         self.assertFalse((self.layout.opencode / 'AGENTS.md').exists())
 
-    def test_fallback_not_added_when_previously_shadowed_or_disabled_or_v2(self):
+    def test_v2_upgrade_preserves_claude_fallback_and_releases_it_on_uninstall(self):
+        fallback = self.layout.claude / 'CLAUDE.md'
+        fixtures.put(fallback, '# User rules\n')
+        cfg = self.layout.config('opencode')
+        with patch.dict(os.environ, {'OPENCODE_DISABLE_CLAUDE_CODE': '', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT': ''}):
+            for version in ('2.3.0', '2.3.1', '2', '2.5.1'):
+                self.run_cli('--only', 'opencode', '--opencode-version', version)
+                if version == '2.3.0':
+                    self.assertFalse(cfg.exists())
+                else:
+                    self.assertEqual(json.loads(cfg.read_text()), {'instructions': [fallback.as_posix()]})
+            self.run_cli('--only', 'opencode', '--uninstall')
+        self.assertFalse(cfg.exists())
+        self.assertEqual(fallback.read_text(), '# User rules\n')
+
+    def test_v2_does_not_import_lite_only_claude_instructions(self):
+        self.run_cli('--only', 'claude')
+        for _ in range(2):
+            self.run_cli('--only', 'opencode', '--opencode-version', '2')
+            self.assertFalse(self.layout.config('opencode').exists())
+
+    def test_fallback_not_added_when_previously_shadowed_or_disabled_or_early_v2(self):
         fixtures.put(self.layout.claude / 'CLAUDE.md', '# Claude\n')
         for mode in ('existing', 'disabled', 'v2'):
             with self.subTest(mode=mode):
@@ -167,7 +188,7 @@ class InstructionTests(unittest.TestCase):
                 if mode == 'existing':
                     fixtures.put(path, '# OpenCode\n')
                 with patch.dict(os.environ, {'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT': '1' if mode == 'disabled' else ''}):
-                    self.run_cli('--only', 'opencode', '--opencode-version', '2' if mode == 'v2' else '1')
+                    self.run_cli('--only', 'opencode', '--opencode-version', '2.0.16' if mode == 'v2' else '1')
                 cfg = self.layout.config('opencode')
                 self.assertNotIn('instructions', json.loads(cfg.read_text()) if cfg.exists() else {})
                 self.run_cli('--uninstall', '--only', 'opencode')
@@ -187,7 +208,7 @@ class InstructionTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             plan, _, _ = lite.prepare(args, self.layout, staging)
             plan.apply()
-        self.assertEqual(json.loads(self.layout.config('opencode').read_text())['instructions'], [fallback.as_posix()])
+        self.assertEqual(json.loads(self.layout.config('opencode').read_text())['instructions'], [fallback.resolve().as_posix()])
 
     def test_instruction_race_and_transaction_rollback(self):
         path = self.layout.codex / 'AGENTS.md'
