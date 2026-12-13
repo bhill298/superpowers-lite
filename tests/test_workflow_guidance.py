@@ -304,6 +304,27 @@ class InstructionTests(unittest.TestCase):
                 self.run_cli('--uninstall', '--only', 'opencode')
                 path.unlink(missing_ok=True)
 
+    def test_disabling_guidance_cannot_expose_a_new_claude_bootstrap(self):
+        fallback = self.layout.claude / 'CLAUDE.md'
+        agents = self.layout.opencode / 'AGENTS.md'
+        args = ['--only', 'opencode']
+        with patch.dict(os.environ, {'OPENCODE_DISABLE_CLAUDE_CODE': '', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT': ''}):
+            for version in ('1', '2.3.1'):
+                with self.subTest(version=version):
+                    self.run_cli(*args, '--opencode-version', version)
+                    fixtures.put(fallback, 'Run using-superpowers.\n')
+                    before = self.snapshot(self.home)
+                    with self.assertRaisesRegex(lite.SetupError, 'bootstrap in OpenCode instruction fallback'):
+                        self.run_cli(*args, '--opencode-version', version, '--no-workflow-guidance')
+                    self.assertEqual(before, self.snapshot(self.home))
+                    # User rules keep AGENTS.md in place and the fallback inactive.
+                    agents.write_bytes(agents.read_bytes() + b'Keep this rule.\n')
+                    self.run_cli(*args, '--opencode-version', version, '--no-workflow-guidance')
+                    self.assertEqual(agents.read_bytes(), b'Keep this rule.\n')
+                    self.run_cli(*args, '--uninstall', '--prune')
+                    agents.unlink()
+                    fallback.unlink()
+
     def test_fallback_bootstrap_rejected_and_custom_claude_path_not_imported(self):
         fallback = self.home / '.claude' / 'CLAUDE.md'
         fixtures.put(fallback, 'Run using-superpowers.\n')

@@ -1447,21 +1447,23 @@ def prepare(args, layout, temp):
         if harness == 'opencode':
             edit = config(layout.config(harness))
             fallback = layout.home / '.claude' / 'CLAUDE.md'
-            agents = layout.opencode / 'AGENTS.md'
-            previously_absent = instruction_edit(agents).original is None
+            agents = instruction_edit(layout.opencode / 'AGENTS.md')
             still_owned_file = (prior.get('instruction') or {}).get('created', False)
             # Include upgrades from Lite versions that didn't know about
             # the V2 fallback. Don't import a Lite-only Claude reminder.
             tuning.pop('claude_instruction_fallback', None)
-            if (guidance and opencode_fallback_enabled(version) and (previously_absent or still_owned_file)
-                    and fallback.is_file()):
+            preserve_fallback = guidance and (agents.original is None or still_owned_file)
+            # Removing the reminder can also remove AGENTS.md, activating
+            # a fallback that was hidden during the initial bootstrap audit.
+            if ((preserve_fallback or agents.result() is None)
+                    and opencode_fallback_enabled(version) and fallback.is_file()):
                 contents = fallback.read_bytes().removeprefix(b'\xef\xbb\xbf').strip()
                 claude_record = old['harnesses'].get('claude', {}).get('instruction')
                 lite_only = (claude_record and Path(claude_record['path']) == fallback
                              and hashlib.sha256(contents).hexdigest() == claude_record['digest'])
                 if has_bootstrap(contents.decode('utf-8')):
                     raise SetupError(f'Existing full bootstrap in OpenCode instruction fallback: {fallback}')
-                if contents and not lite_only:
+                if preserve_fallback and contents and not lite_only:
                     edit.add_claude_instruction(fallback)
                     tuning['claude_instruction_fallback'] = True
             if args.migrate_legacy:
