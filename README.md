@@ -1,4 +1,4 @@
-# Superpowers Lite 2.3.4
+# Superpowers Lite 2.3.5
 
 Superpowers Lite installs manual commands for Codex, OpenCode, Claude Code, Pi and Antigravity CLI. You start a workflow by name. The agent can then load the other Superpowers skills that workflow calls for. Lite adds a short reminder to your global instructions by default. It doesn't install a startup hook.
 
@@ -77,7 +77,7 @@ OpenCode v1 and [v2 starting at 2.3.1](https://github.com/anomalyco/opencode/pul
 
 If you add an override file for Codex or Pi, rerun the installer to move the reminder. Pi uses an existing override even if it's empty. [Pi added overrides in 0.84.0](https://github.com/earendil-works/pi/releases/tag/v0.84.0). If you use an older Pi, keep the override out of its agent directory so Lite and Pi pick the same file.
 
-To remove or disable the reminder while retaining manual skills:
+Use `--no-workflow-guidance` to remove the reminder and keep the skills. Use `--workflow-guidance` to restore it.
 
 ```text
 python superpowers-lite.py --only codex --no-workflow-guidance
@@ -85,6 +85,8 @@ python superpowers-lite.py --only codex --workflow-guidance
 ```
 
 Lite remembers the reminder setting for each harness. Repeat your `--skills` selection when updating, then restart affected sessions. The reminder adds a little context to each session. How closely the agent follows it depends on the model.
+
+If removing the reminder would delete OpenCode's `AGENTS.md`, OpenCode may start reading `~/.claude/CLAUDE.md` again. Lite stops before making changes if that file would automatically start Superpowers. Review the reported instructions before retrying.
 
 See [Codex's global-file precedence](https://learn.chatgpt.com/docs/agent-configuration/agents-md), [OpenCode's instruction files](https://opencode.ai/docs/instructions) and [Claude's user instructions](https://code.claude.com/docs/en/memory).
 
@@ -114,7 +116,9 @@ On success Lite atomically replaces only the `DEFAULT_REF` value, preserving the
 
 The compatibility check allows workflow prose changes, static diagrams, and new prose-only Markdown resources. The private library keeps just the version and module type from upstream's `package.json` for the visual companion and graph renderer. A version bump is fine. Removing the version, leaving it blank or changing the module type requires review.
 
-The check rejects removed bundled files, unsupported skill metadata, changed or added helpers and other non-prose assets, changed executable/example code blocks, changed template substitutions, and new unresolved local or `superpowers:` skill references. Existing unresolved references do not by themselves block an update. Failures exit nonzero, report the affected files or validation error, and leave the pin unchanged. There's no override flag.
+The check rejects removed bundled files, unsupported skill metadata, changed or added helpers and other non-prose assets, changes to fenced code examples, and new unresolved local or `superpowers:` skill references. Existing unresolved references do not by themselves block an update.
+
+Lite also checks the names and counts of template fields such as `[BRIEF_FILE]`, `{TASK}`, `{{TASK}}` and `${TASK}`. Changing a field in the instructions outside a prompt's code block can break a handoff. If a check fails, Lite reports the problem, exits with a nonzero status and leaves the pin unchanged. There's no override flag.
 
 This is an installer-compatibility check, not a semantic audit of workflow prose or a guarantee of model behavior. Changed helper implementations require review even if their interfaces happen to remain compatible. Concurrent ref updaters are excluded by a sibling `.superpowers-lite-ref.lock`; after an interrupted updater, ensure it is no longer running before removing that stale lock and retrying.
 
@@ -216,28 +220,29 @@ The transaction journal maps original paths to backups under `~/.local/share/sup
 
 - Manual entry is a harness discovery/invocation policy, not a security boundary. A model with general file access can read private files if directed to them. Higher-priority project/agent permissions and custom skill sources can override global controls or introduce collisions outside the checked standard paths.
 - Chaining reads upstream skill bodies directly. This preserves workflows and bundled helper assets but does not recreate arbitrary harness-specific substitutions, skill hooks, or context isolation. The audited source uses the supported subset; future behavioral frontmatter requires a deliberate adapter update.
-- Claude Code 2.1.181 normal mode discovers the command-format entries. Its `--bare` mode skips this legacy command directory and reports an unknown command. Use normal mode for Lite. This directory choice provides independent harness installation without OpenCode duplicate discovery.
+- Use Claude Code in normal mode. In 2.1.341, `--bare` passed the slash command to the model as plain text and skipped the global reminder. In 2.1.181, it reported an unknown command.
 - Bash, Git, and Unix utilities are needed for upstream shell workflows. On Windows use Git Bash or WSL, translating Windows paths when crossing into WSL. Install separately inside WSL if the harness itself runs there. Optional brainstorming visualization needs Node. If Windows refuses the visual server's randomly chosen port with `listen EACCES`, set `BRAINSTORM_PORT` to an available local port before starting it again. The installer does not install those runtimes or rewrite upstream workflows for PowerShell.
 - The optional `writing-skills/render-graphs.js` helper needs Node and Graphviz (`dot`). It writes a `diagrams` directory inside the skill you give it. Copy the input skill to a working directory first if it's in Lite's private library. Editing that library will block updates and pruning.
 - Existing explicit harness settings can disable skills, restrict private-file access, or prohibit subagents. Lite does not bypass those policies. Workflow and model compliance are not guaranteed by installer tests.
 
 ## Verification performed
 
-### Lite 2.3.4 with Superpowers 7.1.0
+### Lite 2.3.5 with Superpowers 7.1.0
 
-On December 12, 2026, the upgrade test started with Lite 2.2.2 and Superpowers 6.4.1 in temporary homes on Windows and Ubuntu. It updated to Lite 2.3.3, then installed all 13 entries for each of the five harnesses with 2.3.4. With both OpenCode adapters, the dry run left the home unchanged and repeating the install made no changes. Uninstall with `--prune` removed all 65 entries and unused bundles, restored the original Codex settings and preserved the existing Claude instructions.
+On December 12, 2026, the upgrade test started with Lite 2.2.2 and Superpowers 6.4.1 in temporary homes on Windows and Ubuntu. It upgraded to Lite 2.3.3 with the default entries, then installed all 13 skills per harness with 2.3.4 and again with 2.3.5. With both OpenCode adapters, each dry run left the home unchanged and repeating the 2.3.5 install made no changes. Uninstall with `--prune` removed all 65 entries and unused bundles, restored the original Codex settings and preserved the existing Claude instructions.
 
 | Check | Result |
 |---|---|
-| Ubuntu under WSL, Python 3.14.4 | All 166 tests passed. |
-| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 160 tests. Windows skipped five symlink checks and one POSIX permissions check. All six passed on Ubuntu. |
+| Ubuntu under WSL, Python 3.14.4 | All 170 tests passed. |
+| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 164 tests. Windows skipped five symlink checks and one POSIX permissions check. All six passed on Ubuntu. |
+| Upstream compatibility | The updater accepted a prose addition to each of the 51 bundled Markdown files. Regression tests caught renamed and missing prompt fields and a changed Bash example inside a reviewer prompt. |
 | Windows Git Bash and Ubuntu Bash | The pinned download installed successfully. The helpers separated same-name plans, extracted a single task, wrote a review diff and returned a failing test's exit code without changing the ledger. |
 | Windows, Node 24.16.0 and Graphviz 16.1.2 | The visual companion served a test screen with the upstream version. The graph renderer produced individual and combined SVGs. |
 | Codex 0.177.3 and Claude Code 2.1.341 | Ordinary prompts omitted the manual entries. Explicit invocation loaded the brainstorming entry. Codex read the override file and accepted all seven subagent effort settings in separate prompt checks. |
 | OpenCode 1.18.30 and 1.19.6 on Windows | Three stable entries. The brainstorming command expanded without advertising the skill to the model. The prompt included the global reminder and existing Claude rules. |
 | OpenCode 2.0.4, 2.0.16, 2.3.1 and 2.5.1 on Windows, 2.5.1 on Ubuntu | The installer printed the right `@` mentions for all three skills. Direct activation and a prompt with the terminal's structured skill mention both loaded the brainstorming entry. On 2.3.1 and 2.5.1, an ordinary prompt included the global reminder and existing Claude rules without advertising the skill. |
 | Pi 0.79.9 and 1.10.0 | Manual expansion worked with command discovery disabled, with and without a test delegation extension. Pi loaded the reminder from `CLAUDE.md` on 0.79.9 and `AGENTS.override.md` on 1.10.0. Uninstall preserved existing rules and settings. |
-| Antigravity CLI 1.5.12 | All 13 commands expanded. The CLI read each private skill and the platform notes in full. Reinstall and uninstall passed. |
+| Antigravity CLI 1.5.30 | All 13 commands expanded. The CLI read each private skill and the platform notes in full. Reinstall and uninstall passed. |
 
 The CLI checks used local mock providers or Pi's in-memory transport. The live-model evaluations below cover earlier releases.
 
@@ -274,7 +279,7 @@ The optional native checks use an upstream checkout at `.superpowers-review/upst
 
 For OpenCode v2, run `python tests/v2_native_check.py --binary <path-to-executable>`. Point it at the native `opencode` or `opencode.exe` file. A package manager's launcher can leave the test server running after the check exits. Without `--binary`, the check looks in `.superpowers-review/opencode-v2-bin/`.
 
-The helper check downloads the pinned archive, installs it in a temporary home and runs the plan helpers in a disposable Git repository. Run the command for your platform.
+The helper check downloads the pinned archive and installs it in a temporary home. It checks that the updater can parse every bundled Markdown file and runs the plan helpers in a disposable Git repository. Run the command for your platform.
 
 ```sh
 # Linux or WSL
