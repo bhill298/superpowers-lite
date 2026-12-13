@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Superpowers Lite: manual workflow entry, with authorized skill chaining.
-
-Python 3.11+, standard library. See README.md.
-Guidance lives in the manual entries. No startup plugin or global rules.
-"""
+"""Install Superpowers workflows you can start by name in your coding agent."""
 from __future__ import annotations
 import argparse
 import contextlib
@@ -1236,10 +1232,10 @@ def parser():
     mode.add_argument('--smoke-test', nargs='?', const='default', metavar='TARGET',
                       help='check installed files (default), latest, pinned or a Git ref')
     mode.add_argument('--update-pin', nargs='?', const='latest', metavar='TARGET',
-                      help='test and pin latest (default), installed or an exact revision in this script')
-    mode.add_argument('--uninstall', action='store_true', help='remove selected entries owned by Lite')
+                      help='change the default for future installs to latest (default), installed or a Git revision')
+    mode.add_argument('--uninstall', action='store_true', help='remove Lite from all installed agents unless --only is given')
     mode.add_argument('--recover', action='store_true', help='recover an interrupted transaction')
-    mode.add_argument('--audit', action='store_true', help='check for known full Superpowers installations')
+    mode.add_argument('--audit', action='store_true', help='check for existing Superpowers plugins and startup instructions')
     source = ap.add_mutually_exclusive_group()
     source.add_argument('--source', help='use a local upstream checkout')
     source.add_argument('--ref', help=f'commit, tag, branch, latest or pinned (default install: {DEFAULT_REF})')
