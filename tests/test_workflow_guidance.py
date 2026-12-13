@@ -231,6 +231,28 @@ class InstructionTests(unittest.TestCase):
         self.run_cli('--only', 'opencode', '--uninstall')
         self.assertEqual(json.loads(cfg.read_text()), {'instructions': ['keep.md']})
 
+    def test_existing_claude_paths_are_recognized_without_taking_ownership(self):
+        cfg = self.layout.config('opencode')
+        fallback = self.layout.claude / 'CLAUDE.md'
+        fixtures.put(fallback, '# Shared rules\n')
+        for name in dict.fromkeys(('~/.claude/CLAUDE.md', str(fallback), fallback.as_posix())):
+            with self.subTest(name=name):
+                fixtures.put(cfg, json.dumps({'instructions': [name]}))
+                original = cfg.read_bytes()
+                args = ['--only', 'opencode', '--opencode-version', '2']
+                self.run_cli(*args)
+                self.run_cli(*args)
+                self.assertEqual(cfg.read_bytes(), original)
+                self.assertFalse(self.manifest()['harnesses']['opencode']['configs'])
+                self.run_cli(*args, '--uninstall')
+                self.assertEqual(cfg.read_bytes(), original)
+
+    def test_audit_checks_explicit_home_relative_claude_path(self):
+        fixtures.put(self.layout.claude / 'CLAUDE.md', 'Run using-superpowers.\n')
+        fixtures.put(self.layout.opencode / 'AGENTS.md', '# OpenCode\n')
+        fixtures.put(self.layout.config('opencode'), '{"instructions":["~/.claude/CLAUDE.md"]}')
+        self.assertEqual(self.run_cli('--only', 'opencode', '--audit'), 1)
+
     def test_deleted_fallback_is_not_silently_reinstated(self):
         fixtures.put(self.layout.claude / 'CLAUDE.md', '# Shared rules\n')
         self.run_cli('--only', 'opencode', '--opencode-version', '2')

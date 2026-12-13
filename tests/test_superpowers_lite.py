@@ -278,6 +278,29 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaises(lite.SetupError):
                 lite.opencode_version(override)
 
+    def test_opencode_detection_does_not_write_to_either_profile(self):
+        outside = self.base / 'outside'
+        inherited = {key: str(outside) for key in (
+            'HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
+            'XDG_STATE_HOME', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT')}
+
+        def version(argv, **kwargs):
+            env = kwargs.get('env', os.environ)
+            # Even --version initializes the CLI's log and cache directories.
+            for key in inherited:
+                if key.startswith('OPENCODE_'):
+                    self.assertFalse(key in env, key)
+                else:
+                    put(Path(env[key]) / 'opencode' / 'log', 'probe')
+            return subprocess.CompletedProcess(argv, 0, 'opencode v2.5.1')
+
+        with patch.dict(os.environ, inherited), patch.object(lite.shutil, 'which', return_value='opencode'), \
+                patch.object(lite.subprocess, 'run', side_effect=version):
+            with contextlib.redirect_stdout(io.StringIO()):
+                lite.main(['--home', str(self.home), '--source', str(self.source), '--only', 'opencode', '--dry-run'])
+        self.assertFalse(outside.exists())
+        self.assertFalse(self.home.exists())
+
     def test_toml_layouts_and_effort_only(self):
         cfg = self.layout.config('codex')
         put(cfg, 'features.other = true\nmodel_instructions = """\n[features]\nmulti_agent = false\n"""\n[agents]\nenabled = false\n')

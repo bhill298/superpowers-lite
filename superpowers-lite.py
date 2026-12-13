@@ -283,7 +283,16 @@ def opencode_version(override):
     exe = shutil.which('opencode')
     if exe:
         try:
-            result = subprocess.run([exe, '--version'], capture_output=True, text=True, timeout=15)
+            # Even --version creates logs and cache directories. Keep those
+            # out of both the caller's profile and the installation target.
+            with tempfile.TemporaryDirectory(prefix='lite-opencode-') as home:
+                env = os.environ.copy()
+                for key in ('OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT'):
+                    env.pop(key, None)
+                env.update(HOME=home, USERPROFILE=home, OPENCODE_DISABLE_MODELS_FETCH='1')
+                for name in ('config', 'data', 'cache', 'state'):
+                    env[f'XDG_{name.upper()}_HOME'] = str(Path(home) / name)
+                result = subprocess.run([exe, '--version'], env=env, capture_output=True, text=True, timeout=15)
             match = re.search(r'\bv?([12]\.\d+\.\d+)\b', result.stdout)
             if match and result.returncode == 0:
                 return checked_opencode_version(match[1])
@@ -482,6 +491,12 @@ def set_at(data, path, present, value):
         current.pop(path[-1], None)
 
 
+def lists_claude_instructions(paths, fallback):
+    # Match the harness home even when --home differs from Path.home().
+    return isinstance(paths, list) and any(
+        isinstance(p, str) and Path(p) in (fallback, Path('~/.claude/CLAUDE.md')) for p in paths)
+
+
 class ConfigEdit:
     def __init__(self, path):
         self.format = 'toml' if path.suffix == '.toml' else 'json'
@@ -534,13 +549,13 @@ class ConfigEdit:
         self.ops.append({'kind': 'order', 'path': path, 'before': before, 'after': after})
         set_at(self.data, path, True, {key: table[key] for key in after})
 
-    def add_instruction(self, path):
+    def add_claude_instruction(self, fallback):
         present, value = get_at(self.data, ['instructions'])
         if present and (not isinstance(value, list) or not all(isinstance(p, str) for p in value)):
             raise SetupError(f'{self.path}: instructions must be a list of paths')
         paths = list(value) if present else []
-        if path not in paths:
-            paths.insert(len(paths) if self.instruction_index is None else self.instruction_index, path)
+        if not lists_claude_instructions(paths, fallback):
+            paths.insert(len(paths) if self.instruction_index is None else self.instruction_index, fallback.as_posix())
             self.put(['instructions'], paths)
 
     def release_instruction(self, op, current):
@@ -1017,7 +1032,7 @@ def plugin_conflicts(layout, harnesses, version=None, discovered=None):
         data = load_json(read(path))
         if not isinstance(data, dict):
             raise SetupError(f'Invalid configuration object: {path}')
-        if isinstance(data.get('instructions'), list) and fallback.as_posix() in data['instructions']:
+        if lists_claude_instructions(data.get('instructions'), fallback):
             explicit_fallback = True
         for key in ('plugin', 'plugins'):
             if 'superpowers' in json.dumps(data.get(key, [])).lower():
@@ -1353,7 +1368,7 @@ def prepare(args, layout, temp):
                 if has_bootstrap(contents.decode('utf-8')):
                     raise SetupError(f'Existing full bootstrap in OpenCode instruction fallback: {fallback}')
                 if contents and not lite_only:
-                    edit.add_instruction(fallback.as_posix())
+                    edit.add_claude_instruction(fallback)
                     tuning['claude_instruction_fallback'] = True
             if args.migrate_legacy:
                 names = {p.name for p in legacy if (p / 'SKILL.md').is_file()}
