@@ -752,6 +752,29 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((self.layout.store / 'install.lock').exists())
         self.assertFalse(list(self.home.rglob('.superpowers-lite-old-*')))
 
+    def test_recovery_cannot_report_success_with_a_missing_original(self):
+        path = self.layout.codex / 'AGENTS.md'
+        put(path, 'Original\n')
+        plan = lite.Plan(self.layout.store)
+        plan.add(path, b'Replacement\n')
+        with patch.object(lite, 'rollback', side_effect=OSError('process gone')):
+            with self.assertRaisesRegex(OSError, 'process gone'):
+                plan.apply(fail_after=1)
+        backup, = path.parent.glob('.superpowers-lite-old-*')
+        saved = backup.read_bytes()
+        backup.unlink()
+        with self.assertRaisesRegex(lite.SetupError, 'Missing backup'):
+            self.run_cli('--recover')
+        self.assertTrue((self.layout.store / 'install.lock').exists())
+        self.assertEqual(path.read_bytes(), b'Replacement\n')
+        backup.write_bytes(b'Edited backup\n')
+        with self.assertRaisesRegex(lite.SetupError, 'Backup changed'):
+            self.run_cli('--recover')
+        self.assertEqual(path.read_bytes(), b'Replacement\n')
+        backup.write_bytes(saved)
+        self.run_cli('--recover')
+        self.assertEqual(path.read_bytes(), b'Original\n')
+
     def test_concurrent_edit_before_commit_preserved(self):
         self.run_cli()
         plan, _, _ = self.prepare('--skills', 'verification-before-completion')
@@ -805,6 +828,40 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.manifest()['harnesses'], {})
         self.assertEqual(list((self.layout.store / 'bundles').iterdir()), [])
         self.assertFalse(self.layout.config('opencode').exists())
+
+    def test_deferred_prune_after_last_uninstall_verifies_unused_libraries(self):
+        prune = ['--home', str(self.home), '--uninstall', '--prune']
+        with self.assertRaisesRegex(lite.SetupError, 'No selected harness'):
+            lite.main(prune)
+        self.assertFalse(self.home.exists())
+        self.run_cli('--only', 'codex')
+        bundle = self.layout.store / 'bundles' / self.manifest()['harnesses']['codex']['bundle']
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertTrue(bundle.is_dir())
+        with contextlib.redirect_stdout(io.StringIO()):
+            lite.main(prune + ['--dry-run'])
+            self.assertTrue(bundle.is_dir())
+            note = bundle / 'user-note.md'
+            put(note, 'Keep this.\n')
+            with self.assertRaisesRegex(lite.SetupError, 'Refusing to prune'):
+                lite.main(prune)
+            self.assertTrue(note.is_file())
+            note.unlink()
+            lite.main(prune)
+        self.assertFalse(bundle.exists())
+        self.assertEqual(self.manifest()['harnesses'], {})
+
+    def test_upgrading_to_a_new_bundle_checks_the_previous_library(self):
+        self.run_cli('--only', 'codex')
+        bundle = self.layout.store / 'bundles' / self.manifest()['harnesses']['codex']['bundle']
+        put(bundle / 'local.md', 'My edits\n')
+        put(self.source / 'skills/brainstorming/new.md', 'Upstream addition\n')
+        before = self.snapshot(self.home)
+        with self.assertRaisesRegex(lite.SetupError, 'Private library was modified'):
+            self.run_cli('--only', 'codex')
+        self.assertEqual(self.snapshot(self.home), before)
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertTrue((bundle / 'local.md').is_file())
 
 
 class FormatTests(unittest.TestCase):

@@ -799,10 +799,17 @@ def rollback(journal):
     for item in reversed(journal['items']):
         path, backup, stage = (Path(item[k]) for k in ('path', 'backup', 'stage'))
         if exists(backup):
+            if fingerprint(backup) != item['before']:
+                raise SetupError(f'Backup changed during rollback: {backup}. Check it before restoring {path}.')
             if exists(path) and fingerprint(path) != item['after']:
                 raise SetupError(f'Concurrent edit blocks rollback: {path}; recover from {backup}')
             remove(path)
             os.replace(backup, path)
+        elif item['started'] and item['before'] is not None:
+            # The rename may not have run yet, or a previous recovery may
+            # already have restored this item. Both leave the original intact.
+            if fingerprint(path) != item['before']:
+                raise SetupError(f'Missing backup for {path}. Restore {backup} before retrying recovery.')
         elif item['before'] is None and item['started'] and exists(path):
             if fingerprint(path) != item['after']:
                 raise SetupError(f'Concurrent edit blocks rollback: {path}')
@@ -1205,13 +1212,14 @@ def prepare(args, layout, temp):
     old = load_manifest(layout)
     state = copy.deepcopy(old)
     selected = set(args.only.split(',')) if args.only else (set(old['harnesses']) if args.uninstall else detected(layout))
-    if not selected or not selected <= set(HARNESSES):
+    if not selected <= set(HARNESSES) or (not selected and not args.uninstall):
         raise SetupError('Select installed harnesses or explicitly pass --only ' + ','.join(HARNESSES) + '.')
     if 'antigravity' in selected and not layout.isolated and os.environ.get('ANTIGRAVITY_CONFIG_DIR'):
         warn('Ignoring ANTIGRAVITY_CONFIG_DIR: agy does not support it. Antigravity targets use ' + str(layout.antigravity) + '.')
     if args.uninstall:
         selected &= set(old['harnesses'])
-        if not selected:
+        # The last uninstall may have retained bundles for running sessions.
+        if not selected and not (args.prune and not args.only and manifest_before is not None):
             raise SetupError('No selected harness has an owned installation.')
     if not args.uninstall:
         version = opencode_version(args.opencode_version) if 'opencode' in selected else None
@@ -1239,6 +1247,11 @@ def prepare(args, layout, temp):
             raise SetupError('Unknown skill or invalid final name (1–64 lowercase kebab-case characters). Available: ' + ', '.join(available))
         wanted = list(dict.fromkeys(wanted))
         destination = layout.store / 'bundles' / digest
+        previous = {record['bundle'] for h, record in old['harnesses'].items() if h in selected}
+        for prior_digest in previous - {digest}:
+            prior_path = layout.store / 'bundles' / prior_digest
+            if fingerprint(prior_path) not in (None, prior_digest):
+                raise SetupError(f'Private library was modified: {prior_path}')
         library_before = fingerprint(destination)
         if library_before not in (None, digest):
             raise SetupError(f'Private library was modified: {destination}')
