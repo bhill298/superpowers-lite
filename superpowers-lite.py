@@ -1035,6 +1035,56 @@ def has_bootstrap(text):
     return re.search(r'using-superpowers|superpowers-codex\s+bootstrap|<superpowers', OLD_BLOCK_RE.sub('', text), re.I)
 
 
+def opencode_sources(layout, version):
+    projects = [] if layout.isolated else [Path.cwd(), *Path.cwd().parents]
+    dirs = [layout.opencode, layout.opencode_default] + [p / '.opencode' for p in projects]
+    configs = [d / n for d in dirs + projects for n in ('opencode.json', 'opencode.jsonc')]
+    if version is None or version[0] == 1:
+        configs.append(layout.opencode_default / 'config.json')
+    if layout.config_override:
+        configs.append(Path(layout.config_override).expanduser())
+    return list(dict.fromkeys(dirs)), list(dict.fromkeys(configs))
+
+
+def declared_name(path):
+    header = re.match(r'\A---\s*\n(.*?)\n---(?:\s|$)', read(path), re.S)
+    if header:
+        declared = re.search(r'^name:\s*[\'"]?([a-z0-9-]+)[\'"]?\s*(?:#.*)?$', header[1], re.M)
+        if declared:
+            return declared[1]
+    return None
+
+
+def read_config_object(path):
+    data = load_json(read(path))
+    if not isinstance(data, dict):
+        raise SetupError(f'Invalid configuration object: {path}')
+    return data
+
+
+def check_opencode_v1_commands(layout, names):
+    # V1 registers custom commands first and silently skips skills whose
+    # slash command is taken. V2 mentions have a separate namespace.
+    def check(name, path):
+        if name in names:
+            raise SetupError(f'OpenCode v1 command /{name} in {path} would hide the Lite skill. '
+                             'Rename the command or choose a different --name-prefix.')
+
+    dirs, configs = opencode_sources(layout, (1,))
+    for path in configs:
+        if path.is_file():
+            commands = read_config_object(path).get('command')
+            if isinstance(commands, dict):
+                for name in commands:
+                    check(name, path)
+    for directory in dirs:
+        for sub in ('command', 'commands'):
+            root = directory / sub
+            for path in root.rglob('*.md'):
+                if path.is_file():
+                    check(declared_name(path) or path.relative_to(root).with_suffix('').as_posix(), path)
+
+
 def plugin_conflicts(layout, harnesses, version=None, discovered=None):
     issues = []
     projects = [] if layout.isolated else [Path.cwd(), *Path.cwd().parents]
@@ -1042,15 +1092,11 @@ def plugin_conflicts(layout, harnesses, version=None, discovered=None):
     fallback = layout.home / '.claude/CLAUDE.md'
     explicit_fallback = False
     if 'opencode' in harnesses:
-        dirs = [layout.opencode, layout.opencode_default] + [p / '.opencode' for p in projects]
-        for directory in dict.fromkeys(dirs):
+        dirs, configs = opencode_sources(layout, version)
+        for directory in dirs:
             for sub in ('plugins', 'plugin'):
                 if (directory / sub).is_dir():
                     issues.extend(str(p) for p in (directory / sub).iterdir() if 'superpowers' in p.name.lower())
-            configs.extend(directory / n for n in ('opencode.json', 'opencode.jsonc'))
-        configs += [p / n for p in projects for n in ('opencode.json', 'opencode.jsonc')]
-        if layout.config_override:
-            configs.append(Path(layout.config_override).expanduser())
         if not layout.isolated and 'superpowers' in os.environ.get('OPENCODE_CONFIG_CONTENT', '').lower():
             issues.append('OPENCODE_CONFIG_CONTENT references superpowers')
     if 'claude' in harnesses:
@@ -1063,9 +1109,7 @@ def plugin_conflicts(layout, harnesses, version=None, discovered=None):
                 issues.extend(str(p) for p in extensions.iterdir() if 'superpowers' in p.name.lower())
             settings = directory / 'settings.json'
             if settings.is_file():
-                data = load_json(read(settings))
-                if not isinstance(data, dict):
-                    raise SetupError(f'Invalid configuration object: {settings}')
+                data = read_config_object(settings)
                 for key in ('packages', 'extensions'):
                     if 'superpowers' in json.dumps(data.get(key, [])).lower():
                         issues.append(f'{settings}: {key}')
@@ -1077,9 +1121,7 @@ def plugin_conflicts(layout, harnesses, version=None, discovered=None):
     for path in dict.fromkeys(configs):
         if not path.is_file():
             continue
-        data = load_json(read(path))
-        if not isinstance(data, dict):
-            raise SetupError(f'Invalid configuration object: {path}')
+        data = read_config_object(path)
         if lists_claude_instructions(data.get('instructions'), fallback):
             explicit_fallback = True
         for key in ('plugin', 'plugins'):
@@ -1090,7 +1132,8 @@ def plugin_conflicts(layout, harnesses, version=None, discovered=None):
         if 'superpowers' in json.dumps(data.get('hooks', {})).lower():
             issues.append(f'{path}: hooks')
     if 'codex' in harnesses:
-        for path in [layout.codex / 'config.toml'] + [p / '.codex' / 'config.toml' for p in projects]:
+        for directory in [layout.codex] + [p / '.codex' for p in projects]:
+            path = directory / 'config.toml'
             if path.is_file():
                 data = tomllib.loads(read(path))
                 for name, value in data.get('plugins', {}).items():
@@ -1098,9 +1141,9 @@ def plugin_conflicts(layout, harnesses, version=None, discovered=None):
                         issues.append(f'{path}: plugin {name}')
                 if 'superpowers' in json.dumps(data.get('hooks', {}), default=str).lower():
                     issues.append(f'{path}: hooks')
-        path = layout.codex / 'hooks.json'
-        if path.is_file() and 'superpowers' in read(path).lower():
-            issues.append(str(path))
+            path = directory / 'hooks.json'
+            if path.is_file() and 'superpowers' in read(path).lower():
+                issues.append(str(path))
     if discovered is None:
         discovered = discover_skills(layout, harnesses, version)
     roots = {p for harness in harnesses for p in skill_roots(layout, harness)}
@@ -1181,7 +1224,7 @@ def cleanup_old_instructions(layout, harnesses, plan, instruction_edit, migrate_
         warn(f'{ENV_VAR} is set in this process. This installer no longer sets it. Restart after removing unmarked launcher settings; old Windows setx values have no ownership record and are not silently erased.')
 
 
-def skill_files(root, harness, seen=None):
+def skill_files(root, harness, version=None, seen=None):
     """Mirror each loader's search depth without looping on directory links."""
     if harness == 'antigravity':
         yield from (p for p in root.glob('*/SKILL.md') if p.is_file())
@@ -1192,14 +1235,17 @@ def skill_files(root, harness, seen=None):
         return
     seen.add(root.resolve())
     skill = root / 'SKILL.md'
-    if harness != 'codex' and skill.is_file():
+    # V1 globs for every SKILL.md. V2 stops at the first skill in a
+    # directory tree. An unversioned audit must cover both loaders.
+    nested = harness == 'codex' or (harness == 'opencode' and (version is None or version[0] == 1))
+    if not nested and skill.is_file():
         yield skill
         return
     for path in sorted(root.iterdir()):
         if path.name.startswith('.') or path.name == 'node_modules':
             continue
         if path.is_dir():
-            yield from skill_files(path, harness, seen)
+            yield from skill_files(path, harness, version, seen)
         elif (path.name == 'SKILL.md' or root_files and path.suffix == '.md') and path.is_file():
             yield path
 
@@ -1232,22 +1278,20 @@ def discover_skills(layout, harnesses, version=None):
     for harness in set(harnesses) - {'claude'}:
         skills = discovered[harness] = {}
         for root in skill_roots(layout, harness):
-            for path in skill_files(root, harness):
+            for path in skill_files(root, harness, version):
                 # Only OpenCode v2 ignores the declared name. Check both
                 # forms when auditing without an OpenCode version.
                 names = {path.parent.name if path.name == 'SKILL.md' else path.stem}
                 if harness != 'opencode' or version is None or version[0] == 1:
-                    header = re.match(r'\A---\s*\n(.*?)\n---(?:\s|$)', read(path), re.S)
-                    if header:
-                        declared = re.search(r'^name:\s*[\'"]?([a-z0-9-]+)[\'"]?\s*(?:#.*)?$', header[1], re.M)
-                        if declared:
-                            names.add(declared[1])
+                    declared = declared_name(path)
+                    if declared:
+                        names.add(declared)
                 for name in names:
                     skills.setdefault(name, []).append(path)
     return discovered
 
 
-def check_collision(layout, harness, name, target, removed, discovered=None):
+def check_collision(layout, harness, name, target, removed, discovered=None, version=None):
     roots = skill_roots(layout, harness)
     candidates = [root / name for root in roots]
     if harness == 'claude':
@@ -1256,13 +1300,13 @@ def check_collision(layout, harness, name, target, removed, discovered=None):
         candidates += [root / (name + '.md') for root in roots]
     if harness != 'claude':
         if discovered is None:
-            discovered = discover_skills(layout, {harness})
+            discovered = discover_skills(layout, {harness}, version)
         candidates += [p for p in discovered[harness].get(name, [])
                        if p.parent != target and p.parent not in removed]
-    if harness == 'pi':
-        root_skill = layout.pi / 'skills' / 'SKILL.md'
+    if harness == 'pi' or (harness == 'opencode' and version and version[0] == 2):
+        root_skill = target.parent / 'SKILL.md'
         if root_skill.is_file():
-            raise SetupError(f'Pi skill root {root_skill} prevents discovery of nested Lite entries; move it to its own skill directory.')
+            raise SetupError(f'The skill at {root_skill} prevents discovery of nested Lite entries. Move it to its own skill directory.')
     for path in dict.fromkeys(candidates):
         if path.absolute() == target.absolute() or path in removed:
             continue
@@ -1304,6 +1348,8 @@ def prepare(args, layout, temp):
         wanted = [s.strip() for s in args.skills.split(',') if s.strip()]
         if not wanted:
             raise SetupError('--skills cannot be empty; use --uninstall explicitly.')
+        if version and version[0] == 1:
+            check_opencode_v1_commands(layout, {args.name_prefix + s for s in wanted})
         root, provenance = fetch_source(args.ref, args.source, temp)
         bundle, digest, available = build_bundle(root, temp)
         if any(s not in available or not valid_name(args.name_prefix + s) for s in wanted):
@@ -1381,7 +1427,7 @@ def prepare(args, layout, temp):
             path = layout.entry(harness, name)
             if exists(path) and name not in prior.get('entries', {}):
                 raise SetupError(f'Refusing to overwrite unowned entry: {path}')
-            check_collision(layout, harness, name, path, legacy, discovered)
+            check_collision(layout, harness, name, path, legacy, discovered, version)
             content = entry_text(harness, name, skill, destination, major)
             if harness == 'claude':
                 stage = temp / ('claude-' + name + '.md')

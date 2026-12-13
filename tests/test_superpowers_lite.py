@@ -527,6 +527,73 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(self.snapshot(self.home), before)
             path.unlink()
 
+    def test_opencode_v1_commands_take_precedence_over_skills(self):
+        name = 'superpowers-brainstorming'
+        config = json.dumps({'command': {name: {'template': 'User command'}}})
+        for relative, content in [('commands/' + name + '.md', 'User command'),
+                                  ('command/' + name + '.md', 'User command'),
+                                  ('commands/other.md', f'---\nname: {name}\n---\nUser command'),
+                                  ('opencode.jsonc', '// User config\n' + config),
+                                  ('config.json', config)]:
+            with self.subTest(relative=relative):
+                path = self.layout.opencode / relative
+                put(path, content)
+                before = self.snapshot(self.home)
+                with self.assertRaisesRegex(lite.SetupError, 'OpenCode v1 command'):
+                    self.run_cli('--only', 'opencode', '--dry-run')
+                self.run_cli('--only', 'opencode', '--name-prefix', 'lite-', '--dry-run')
+                self.run_cli('--only', 'opencode', '--opencode-version', '2', '--dry-run')
+                self.assertEqual(before, self.snapshot(self.home))
+                path.unlink()
+
+    def test_opencode_v1_finds_skills_inside_other_skills(self):
+        parent = self.layout.opencode / 'skills/parent'
+        put(parent / 'SKILL.md', '---\nname: parent\ndescription: Parent\n---\nBody\n')
+        nested = parent / 'superpowers-brainstorming/SKILL.md'
+        put(nested, '---\nname: superpowers-brainstorming\ndescription: Child\n---\nBody\n')
+        with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable'):
+            self.run_cli('--only', 'opencode', '--dry-run')
+        self.run_cli('--only', 'opencode', '--opencode-version', '2', '--dry-run')
+        put(nested, '---\nname: using-superpowers\ndescription: Bootstrap\n---\nBody\n')
+        self.assertEqual(self.run_cli('--only', 'opencode', '--audit'), 1)
+        self.assertTrue(lite.plugin_conflicts(self.layout, {'opencode'}))
+        self.assertEqual(self.run_cli('--only', 'opencode', '--opencode-version', '2', '--audit'), 0)
+
+    def test_opencode_v2_root_skill_would_hide_all_entries(self):
+        root = self.layout.opencode / 'skills/SKILL.md'
+        put(root, '---\nname: root\ndescription: Root\n---\nBody\n')
+        with self.assertRaisesRegex(lite.SetupError, 'prevents discovery'):
+            self.run_cli('--only', 'opencode', '--opencode-version', '2')
+        self.assertFalse(self.layout.manifest.exists())
+        self.run_cli('--only', 'opencode', '--dry-run')
+
+    def test_opencode_v1_checks_explicit_and_project_commands(self):
+        config = self.base / 'custom.json'
+        put(config, '{"command":{"superpowers-writing-plans":{"template":"Custom"}}}')
+        with self.assertRaisesRegex(lite.SetupError, 'OpenCode v1 command'):
+            self.run_cli('--only', 'opencode', '--opencode-config', str(config))
+        project = self.base / 'project'
+        put(project / '.opencode/commands/superpowers-writing-plans.md', 'Project')
+        with patch.object(Path, 'cwd', return_value=project / 'nested'):
+            self.run_cli('--only', 'opencode', '--dry-run')
+            self.layout.isolated = False
+            with self.assertRaisesRegex(lite.SetupError, 'OpenCode v1 command'):
+                self.prepare('--only', 'opencode')
+        self.assertFalse(self.layout.manifest.exists())
+
+    def test_codex_audits_standalone_project_hooks(self):
+        project = self.base / 'project'
+        path = project / '.codex/hooks.json'
+        put(path, '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"superpowers"}]}]}}')
+        with patch.object(Path, 'cwd', return_value=project / 'nested'):
+            self.assertFalse(lite.plugin_conflicts(self.layout, {'codex'}))
+            self.layout.isolated = False
+            self.assertIn(str(path), lite.plugin_conflicts(self.layout, {'codex'}))
+            with self.assertRaisesRegex(lite.SetupError, 'bootstrap/plugin'):
+                self.prepare('--only', 'codex')
+            put(path, '{"hooks":{}}')
+            self.assertFalse(lite.plugin_conflicts(self.layout, {'codex'}))
+
     def test_opencode_audits_standalone_and_nested_bootstraps(self):
         for relative in ('using-superpowers.md', 'team/using-superpowers/SKILL.md'):
             path = self.layout.opencode / 'skills' / relative
