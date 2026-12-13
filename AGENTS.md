@@ -2,9 +2,9 @@
 
 ## Project Structure & Module Organization
 
-This repository contains a Python 3.11+ installer for manually invoked Superpowers workflows in Codex, OpenCode, Claude Code, Pi, and Antigravity CLI.
+This repository contains a Python 3.11+ installer for manually invoked Superpowers workflows in Codex, OpenCode v2, Claude Code, Pi, and Antigravity CLI.
 
-- `superpowers-lite.py`: the complete standard-library-only implementation, including configuration parsing, harness adapters, ownership tracking, and transactional installation/recovery.
+- `superpowers-lite.py`: the standalone installer, harness adapters, smoke tests, upstream pinning, ownership tracking and recovery. New installs keep guidance inside entries. Only migration from Lite 2 restores previously managed settings and instructions.
 - `README.md`: installation, migration, configuration, and verification documentation.
 - `LICENSE`: project licensing.
 
@@ -17,7 +17,7 @@ Run commands from the repository root. No dependency installation or build step 
 - `python superpowers-lite.py --help`: inspect supported options.
 - `python -m py_compile superpowers-lite.py`: check syntax; creates `__pycache__/`.
 - `python superpowers-lite.py --home <temporary-directory> --only codex --dry-run`: validate an isolated installation plan without changing installation targets.
-- Add `--source <local-upstream-checkout>` to exercise local upstream content instead of downloading the pinned source.
+- `python superpowers-lite.py --smoke-test latest`: test the latest release in a temporary home. Use `--smoke-test --source <local-upstream-checkout>` for a local source.
 
 ## Coding Style & Naming Conventions
 
@@ -27,7 +27,7 @@ Generated entry names must be lowercase kebab-case, 1–64 characters, with the 
 
 ## Testing Guidelines
 
-Run `python -m unittest discover -s tests -v` for the portable suite. Optional native integration fixtures are not checked in; see README.md for their requirements. No coverage threshold is configured. Use standard-library `unittest` and `tests/test_*.py` names. Load the standalone script through `tests/lite_test_support.py`.
+Run `python -m unittest discover -s tests -v` for the portable suite. Optional native integration fixtures are not checked in. See tests/README.md for their requirements. No coverage threshold is configured. Use standard-library `unittest` and `tests/test_*.py` names. Load the standalone script through `tests/lite_test_support.py`.
 
 Exercise install/update/uninstall, modified-file protection, configuration round trips, rollback, and recovery using temporary homes. Verify Windows and Linux path behavior when changing filesystem operations. Report checks actually run and any unavailable fixtures.
 
