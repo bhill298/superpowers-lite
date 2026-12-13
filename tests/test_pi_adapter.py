@@ -1,4 +1,4 @@
-"""Pi discovery, instruction precedence, and independent installation lifecycle."""
+"""Pi discovery, instruction preservation, and independent installation lifecycle."""
 import contextlib
 import io
 import json
@@ -27,7 +27,6 @@ class PiTests(unittest.TestCase):
         state = self.manifest()
         self.assertEqual(set(state['harnesses']), {'pi'})
         record = state['harnesses']['pi']
-        self.assertEqual(record['configs'], {})
         bundle = self.layout.store / 'bundles' / record['bundle']
         self.assertTrue((bundle / 'skills/executing-plans/scripts/task-start').is_file())
         for name in record['entries']:
@@ -60,7 +59,8 @@ class PiTests(unittest.TestCase):
             argv = ['--source', str(self.source), '--only', 'pi']
             with contextlib.redirect_stdout(io.StringIO()):
                 lite.main(argv)
-                self.assertTrue((custom / 'AGENTS.md').is_file())
+                self.assertTrue((custom / 'skills/superpowers-brainstorming/SKILL.md').is_file())
+                self.assertFalse((custom / 'AGENTS.md').exists())
                 lite.main(argv + ['--uninstall'])
             self.assertFalse((custom / 'AGENTS.md').exists())
 
@@ -72,7 +72,6 @@ class PiTests(unittest.TestCase):
             self.assertEqual(lite.detected(self.layout), {'pi'})
 
     def test_effective_global_file_is_preserved_including_empty_file(self):
-        # Each case uses the first existing Pi candidate, even if it is empty.
         for name in ('CLAUDE.md', 'CLAUDE.MD', 'AGENTS.MD', 'AGENTS.md', 'AGENTS.override.md'):
             with self.subTest(name=name):
                 path = self.layout.pi / name
@@ -80,30 +79,10 @@ class PiTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(original)
                 self.run_cli('--only', 'pi')
-                self.assertEqual(Path(self.manifest()['harnesses']['pi']['instruction']['path']), path)
-                self.assertTrue(path.read_bytes().startswith(original))
-                self.assertIn(b'workflow-pi:begin', path.read_bytes())
+                self.assertEqual(path.read_bytes(), original)
                 self.run_cli('--only', 'pi', '--uninstall')
                 self.assertEqual(path.read_bytes(), original)
                 path.unlink()
-
-    def test_precedence_changes_move_only_owned_block(self):
-        fallback = self.layout.pi / 'CLAUDE.md'
-        primary = self.layout.pi / 'AGENTS.md'
-        fixtures.put(fallback, 'Fallback\n')
-        self.run_cli('--only', 'pi')
-        fixtures.put(primary, 'Primary\n')
-        self.run_cli('--only', 'pi')
-        self.assertEqual(fallback.read_text(), 'Fallback\n')
-        self.assertIn('workflow-pi:begin', primary.read_text())
-        override = self.layout.pi / 'AGENTS.override.md'
-        fixtures.put(override, '')
-        self.run_cli('--only', 'pi')
-        self.assertEqual(primary.read_text(), 'Primary\n')
-        self.assertIn('workflow-pi:begin', override.read_text())
-        self.run_cli('--only', 'pi', '--uninstall')
-        self.assertEqual(override.read_bytes(), b'')
-        self.assertEqual(primary.read_text(), 'Primary\n')
 
     def test_other_harness_update_keeps_pi_and_pi_uninstall_keeps_others(self):
         self.run_cli()
@@ -115,16 +94,14 @@ class PiTests(unittest.TestCase):
         for h, content in others.items():
             self.assertEqual(content, self.snapshot(getattr(self.layout, h)))
 
-    def test_modified_pi_entry_and_instruction_are_protected(self):
+    def test_modified_pi_entry_is_protected(self):
         self.run_cli('--only', 'pi')
-        for path in (self.layout.entry('pi', 'superpowers-brainstorming') / 'SKILL.md', self.layout.pi / 'AGENTS.md'):
-            original = path.read_bytes()
-            path.write_bytes(original.replace(b'workflow', b'edited workflow'))
-            before = self.snapshot(self.home)
-            with self.assertRaises(lite.SetupError):
-                self.run_cli('--only', 'pi', '--uninstall')
-            self.assertEqual(before, self.snapshot(self.home))
-            path.write_bytes(original)
+        path = self.layout.entry('pi', 'superpowers-brainstorming') / 'SKILL.md'
+        path.write_bytes(path.read_bytes() + b'User edit')
+        before = self.snapshot(self.home)
+        with self.assertRaises(lite.SetupError):
+            self.run_cli('--only', 'pi', '--uninstall')
+        self.assertEqual(before, self.snapshot(self.home))
 
     def test_known_full_pi_extension_package_and_bootstrap_conflicts(self):
         for path, content in (
@@ -151,7 +128,7 @@ class PiTests(unittest.TestCase):
                 layout = self.layout
                 layout.isolated = False
                 with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable skill'):
-                    lite.check_collision(layout, 'pi', name, layout.entry('pi', name), [])
+                    lite.check_collision(layout, 'pi', name, layout.entry('pi', name))
                 layout.isolated = True
             path.unlink()
 

@@ -113,13 +113,13 @@ def main():
                 lite.main(argv)
             state = lite.load_manifest(layout)['harnesses']['antigravity']
             bundle = layout.store / 'bundles' / state['bundle']
-            marker = f'<!-- superpowers-lite:{lite.VERSION}:antigravity:'
+            marker = '<!-- superpowers-lite:antigravity:'
             report = {'installer_version': lite.VERSION, 'bundle': state['bundle'],
                       'cli_version': subprocess.run([exe, '--version'], env=env,
                                                     capture_output=True, text=True, check=True).stdout.strip(),
                       'transport': 'localhost scripted fixture; no live model', 'cases': {}}
 
-            def run_case(name, prompt, paths=(), installed=True, explicit=False):
+            def run_case(name, prompt, paths=(), explicit=False):
                 nonlocal action_index
                 captured.clear()
                 action_index = 0
@@ -137,7 +137,8 @@ def main():
                 main = [r['body'] for r in captured if r['body'].get('tools')]
                 assert main, 'No main-agent request reached the fixture'
                 system = '\n'.join(strings(main[0].get('systemInstruction', {})))
-                assert ('Superpowers Lite: explicitly started workflows' in system) == installed
+                assert 'Read each required skill and reference' not in system
+                assert ('Read each required skill and reference' in json.dumps(main[0]['contents'])) == explicit
                 assert 'FIXTURE_EXISTING_AGY_RULE' in system
                 assert all('superpowers-' + skill not in system for skill in skills), 'Manual skills advertised'
                 assert (marker in json.dumps(main[0]['contents'])) == explicit, 'Wrong explicit expansion behavior'
@@ -166,8 +167,8 @@ def main():
             with contextlib.redirect_stdout(io.StringIO()):
                 lite.main(argv + ['--uninstall', '--prune'])
             assert (layout.antigravity / 'AGENTS.md').read_bytes() == original_rules
-            run_case('after-uninstall', 'Explain a basic function.', installed=False)
-            run_case('removed-command', '/superpowers-brainstorming Perform the isolated fixture task.', installed=False)
+            run_case('after-uninstall', 'Explain a basic function.')
+            run_case('removed-command', '/superpowers-brainstorming Perform the isolated fixture task.')
             report['uninstall_restored_existing_rules'] = True
             if args.output:
                 (args.output / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')

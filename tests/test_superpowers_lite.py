@@ -1,6 +1,5 @@
 """Regression/integration tests; every write is inside a fresh temporary home."""
 import contextlib
-import copy
 import io
 import json
 import os
@@ -31,12 +30,18 @@ class InstallerTests(unittest.TestCase):
         self.home = self.base / 'home with spaces'
         self.source = self.base / 'upstream'
         self.layout = lite.Layout(str(self.home))
-        for name in ['brainstorming', 'writing-plans', 'subagent-driven-development', 'executing-plans', 'writing-skills', 'verification-before-completion', 'using-superpowers', 'diagnosing-superpowers']:
+        put(self.source / 'package.json', '{"version":"7.1.0","type":"module"}')
+        names = [*lite.DEFAULT_SKILLS, 'executing-plans', 'writing-skills', 'verification-before-completion',
+                 'using-superpowers', 'diagnosing-superpowers', 'test-driven-development', 'using-git-worktrees',
+                 'finishing-a-development-branch', 'requesting-code-review', 'systematic-debugging']
+        for name in names:
             put(self.source / 'skills' / name / 'SKILL.md', f'---\nname: {name}\ndescription: Example\n---\n# {name}\nFollow this workflow.\n')
+        for path in lite.REQUIRED_FILES:
+            put(self.source / 'skills' / path, 'fixture\n')
         put(self.source / 'skills' / 'using-superpowers' / 'references' / 'codex-tools.md', '# Tools\n')
         put(self.source / 'skills' / 'executing-plans' / 'scripts' / 'task-start', '#!/usr/bin/env bash\r\nset -eu\r\n"$(dirname "$0")/../../subagent-driven-development/scripts/task-brief"\r\n')
         put(self.source / 'skills' / 'subagent-driven-development' / 'scripts' / 'task-brief', '#!/usr/bin/env bash\r\necho helper-ok\r\n')
-        self.args = ['--home', str(self.home), '--source', str(self.source), '--only', ','.join(lite.HARNESSES), '--opencode-version', '1']
+        self.args = ['--home', str(self.home), '--source', str(self.source), '--only', ','.join(lite.HARNESSES)]
 
     def run_cli(self, *args):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -72,17 +77,23 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn('\nname:', cmd)
         y = self.layout.entry('codex', 'superpowers-brainstorming') / 'agents' / 'openai.yaml'
         self.assertIn('allow_implicit_invocation: false', y.read_text())
-        cfg = json.loads(self.layout.config('opencode').read_text())
-        self.assertEqual(set(cfg['permission']['skill'].values()), {'deny'})
-        self.assertFalse(self.layout.config('codex').exists())
+        oc = self.layout.entry('opencode', 'superpowers-brainstorming') / 'SKILL.md'
+        self.assertIn('opencode/autoinvoke: false', oc.read_text())
+        for harness in lite.HARNESSES:
+            path = self.layout.entry(harness, 'superpowers-brainstorming')
+            wrapper = path if harness == 'claude' else path / 'SKILL.md'
+            self.assertIn(lite.WORKFLOW_GUIDANCE, wrapper.read_text())
+            self.assertFalse(any(p.exists() for p in self.layout.instruction_paths(harness)))
+        self.assertFalse((self.layout.codex / 'config.toml').exists())
+        self.assertFalse((self.layout.opencode / 'opencode.json').exists())
 
-    def test_repeat_is_noop_and_keeps_config_ownership(self):
+    def test_repeat_is_noop(self):
         self.run_cli()
         before = self.snapshot(self.home)
         self.run_cli()
         self.assertEqual(before, self.snapshot(self.home))
         self.run_cli('--uninstall', '--only', 'opencode')
-        self.assertFalse(self.layout.config('opencode').exists())
+        self.assertFalse((self.layout.opencode / 'opencode.json').exists())
 
     def test_dry_run_no_home_writes(self):
         self.run_cli('--dry-run')
@@ -190,7 +201,7 @@ class InstallerTests(unittest.TestCase):
     def test_inline_metadata_cannot_override_generated_policy(self):
         put(self.source / 'skills' / 'brainstorming' / 'SKILL.md', '---\nname: brainstorming\nmetadata: {opencode/autoinvoke: true}\n---\nDo work\n')
         put(self.source / 'skills' / 'brainstorming' / 'agents' / 'openai.yaml', 'policy: {allow_implicit_invocation: true}\n')
-        self.run_cli('--opencode-version', '2')
+        self.run_cli()
         text = (self.layout.entry('opencode', 'superpowers-brainstorming') / 'SKILL.md').read_text()
         self.assertIn('opencode/autoinvoke: false', text)
         self.assertNotIn('opencode/autoinvoke: true', text)
@@ -198,107 +209,16 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(y.read_text().count('policy:'), 1)
         self.assertIn('allow_implicit_invocation: false', y.read_text())
 
-    def test_jsonc_strings_preserved(self):
-        cfg = self.layout.opencode / 'opencode.jsonc'
-        put(cfg, '{ // comment\n "instructions":["literal,}", "literal,]", "//not-comment", "/*inside*/"],\n "permission": "ask",\n}')
-        self.run_cli()
-        parsed = json.loads(cfg.read_text())
-        self.assertEqual(parsed['instructions'], ['literal,}', 'literal,]', '//not-comment', '/*inside*/'])
-        self.assertEqual(parsed['permission']['*'], 'ask')
-        self.run_cli('--uninstall', '--only', 'opencode')
-        self.assertEqual(json.loads(cfg.read_text())['permission'], 'ask')
-
-    def test_jsonc_rewrite_cannot_change_numbers_or_write_infinity(self):
-        cfg = self.layout.opencode / 'opencode.jsonc'
-        for number in ('1e999', '-1e-999', '0.1234567890123456789', 'NaN', 'Infinity'):
-            with self.subTest(number=number):
-                put(cfg, '{"options": {"value": ' + number + '}, // keep\n}')
-                before = self.snapshot(self.home)
-                # V2 needs no config rewrite for this installation.
-                self.run_cli('--only', 'opencode', '--opencode-version', '2', '--dry-run')
-                with self.assertRaisesRegex(lite.SetupError, 'JSON number'):
-                    self.run_cli('--only', 'opencode')
-                self.assertEqual(self.snapshot(self.home), before)
-        put(cfg, '{"options": {"value": 1.250e-1}}')
-        self.run_cli('--only', 'opencode')
-        self.assertEqual(json.loads(cfg.read_text())['options'], {'value': 0.125})
-
-    def test_nested_skill_permission_shorthand_preserved(self):
-        cfg = self.layout.config('opencode')
-        put(cfg, '{"permission":{"skill":"ask","bash":"deny"}}')
-        self.run_cli()
-        self.assertEqual(json.loads(cfg.read_text())['permission']['skill']['*'], 'ask')
-        self.run_cli('--uninstall', '--only', 'opencode')
-        self.assertEqual(json.loads(cfg.read_text()), {'permission': {'skill': 'ask', 'bash': 'deny'}})
-
-    def test_permission_order_effective_and_restored(self):
-        cfg = self.layout.config('opencode')
-        original = {'permission': {'skill': {'superpowers-brainstorming': 'ask', '*': 'allow'}, '*': 'allow'}}
-        put(cfg, json.dumps(original))
-        self.run_cli('--only', 'opencode')
-        data = json.loads(cfg.read_text())
-        self.assertEqual(list(data['permission'])[-1], 'skill')
-        self.assertEqual(list(data['permission']['skill'])[0], '*')
-        self.run_cli('--only', 'opencode')
-        self.assertEqual(json.loads(cfg.read_text()), data)
-        self.run_cli('--uninstall', '--only', 'opencode')
-        self.assertEqual(json.dumps(json.loads(cfg.read_text())), json.dumps(original))
-
-    def test_permission_order_only_change_and_user_addition(self):
-        cfg = self.layout.config('opencode')
-        put(cfg, '{"permission":{"skill":{"superpowers-brainstorming":"deny","*":"allow"}}}')
-        self.run_cli('--only', 'opencode', '--skills', 'brainstorming')
-        data = json.loads(cfg.read_text())
-        self.assertEqual(list(data['permission']['skill']), ['*', 'superpowers-brainstorming'])
-        data['permission']['skill']['other'] = 'ask'
-        put(cfg, json.dumps(data))
-        self.run_cli('--uninstall', '--only', 'opencode')
-        self.assertEqual(list(json.loads(cfg.read_text())['permission']['skill']), ['superpowers-brainstorming', '*', 'other'])
-
-    def test_uninstall_preserves_new_user_config_fields(self):
-        self.run_cli()
-        cfg = self.layout.config('opencode')
-        data = json.loads(cfg.read_text())
-        data['permission']['read'] = 'ask'
-        data['permission']['skill']['other-skill'] = 'deny'
-        put(cfg, json.dumps(data))
-        self.run_cli('--uninstall', '--only', 'opencode')
-        after = json.loads(cfg.read_text())
-        self.assertEqual(after['permission']['skill'], {'other-skill': 'deny'})
-        self.assertEqual(after['permission']['read'], 'ask')
-
-    def test_update_removes_stale_permissions(self):
-        self.run_cli()
-        self.run_cli('--only', 'opencode', '--skills', 'verification-before-completion')
-        cfg = json.loads(self.layout.config('opencode').read_text())
-        self.assertEqual(cfg['permission']['skill'], {'superpowers-verification-before-completion': 'deny'})
-
-    def test_v1_to_v2_releases_owned_permissions(self):
-        self.run_cli()
-        self.run_cli('--only', 'opencode', '--opencode-version', '2')
-        self.assertFalse(self.layout.config('opencode').exists())
-        self.assertIn('opencode/autoinvoke: false', (self.layout.entry('opencode', 'superpowers-brainstorming') / 'SKILL.md').read_text())
-
-    def test_opencode_prints_the_invocation_for_each_version(self):
-        for version, prefix in [('1', '/'), ('2.0.4', '@'), ('2', '@')]:
-            with self.subTest(version=version), contextlib.redirect_stdout(io.StringIO()) as output:
-                lite.main(self.args + ['--only', 'opencode', '--opencode-version', version,
-                                       '--skills', 'brainstorming', '--name-prefix', 'my-', '--dry-run'])
-                self.assertIn(f'opencode: {prefix}my-brainstorming', output.getvalue().splitlines())
-
-    def test_opencode_version_output_with_and_without_prefix(self):
+    def test_only_opencode_v2_is_supported(self):
         with patch.object(lite.shutil, 'which', return_value='opencode'), patch.object(lite.subprocess, 'run') as run:
             run.return_value.returncode = 0
-            for output, version in [('1.18.30', (1, 18, 30)), ('opencode v2.5.1\n', (2, 5, 1)), ('2.0.4', (2, 0, 4))]:
+            for output in ('opencode v2.5.1\n', '2.0.4'):
                 run.return_value.stdout = output
-                self.assertEqual(lite.opencode_version(None), version)
-            for output in ('opencode v2.0.3', '1.18.29', 'opencode v3.0.0'):
+                lite.check_opencode()
+            for output in ('opencode v2.0.3', '1.19.6', 'opencode v3.0.0', 'unknown'):
                 run.return_value.stdout = output
-                with self.assertRaises(lite.SetupError):
-                    lite.opencode_version(None)
-        for override in ('2.0.3', '1.18.29', '3', '2.3', ''):
-            with self.assertRaises(lite.SetupError):
-                lite.opencode_version(override)
+                with self.assertRaisesRegex(lite.SetupError, 'OpenCode v2'):
+                    lite.check_opencode()
 
     def test_opencode_detection_does_not_write_to_either_profile(self):
         outside = self.base / 'outside'
@@ -318,117 +238,8 @@ class InstallerTests(unittest.TestCase):
 
         with patch.dict(os.environ, inherited), patch.object(lite.shutil, 'which', return_value='opencode'), \
                 patch.object(lite.subprocess, 'run', side_effect=version):
-            with contextlib.redirect_stdout(io.StringIO()):
-                lite.main(['--home', str(self.home), '--source', str(self.source), '--only', 'opencode', '--dry-run'])
+            lite.check_opencode()
         self.assertFalse(outside.exists())
-        self.assertFalse(self.home.exists())
-
-    def test_toml_layouts_and_effort_only(self):
-        cfg = self.layout.config('codex')
-        put(cfg, 'features.other = true\nmodel_instructions = """\n[features]\nmulti_agent = false\n"""\n[agents]\nenabled = false\n')
-        original = lite.tomllib.loads(cfg.read_text())
-        self.run_cli('--enable-codex-multi-agent', '--codex-subagent-effort', 'high')
-        parsed = lite.tomllib.loads(cfg.read_text())
-        self.assertEqual(parsed['model_instructions'], original['model_instructions'])
-        self.assertTrue(parsed['features']['other'])
-        self.assertNotIn('multi_agent', parsed['features'])
-        self.assertTrue(parsed['agents']['enabled'])
-        self.assertEqual(parsed['agents']['default_subagent_reasoning_effort'], 'high')
-        self.run_cli()
-        self.assertEqual(parsed, lite.tomllib.loads(cfg.read_text()))
-        self.run_cli('--uninstall', '--only', 'codex')
-        self.assertEqual(lite.tomllib.loads(cfg.read_text()), original)
-
-    def test_explicit_legacy_multi_agent_setting_is_restored(self):
-        cfg = self.layout.config('codex')
-        put(cfg, 'features.multi_agent = false\n')
-        self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
-        self.run_cli('--only', 'codex')
-        self.assertTrue(lite.tomllib.loads(cfg.read_text())['features']['multi_agent'])
-        self.run_cli('--only', 'codex', '--uninstall')
-        self.assertEqual(lite.tomllib.loads(cfg.read_text()), {'features': {'multi_agent': False}})
-
-    def test_uninstall_preserves_a_config_the_user_cleared(self):
-        self.run_cli('--only', 'codex,opencode', '--enable-codex-multi-agent')
-        files = {self.layout.config('codex'): '# I removed these settings.\n',
-                 self.layout.config('opencode'): '{ /* No global permissions */ }\n'}
-        for path, content in files.items():
-            put(path, content)
-        self.run_cli('--only', 'codex,opencode', '--uninstall')
-        for path, content in files.items():
-            self.assertEqual(path.read_bytes(), content.encode())
-
-    def test_codex_setting_ownership_distinguishes_integers_from_booleans(self):
-        cfg = self.layout.config('codex')
-        self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
-        put(cfg, 'agents.enabled = 1\n')
-        with self.assertRaisesRegex(lite.SetupError, 'User-modified owned setting'):
-            self.run_cli('--only', 'codex')
-        self.run_cli('--only', 'codex', '--uninstall')
-        self.assertEqual(cfg.read_text(), 'agents.enabled = 1\n')
-        self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
-        self.assertIs(lite.tomllib.loads(cfg.read_text())['agents']['enabled'], True)
-        self.run_cli('--only', 'codex', '--uninstall')
-        self.assertIs(type(lite.tomllib.loads(cfg.read_text())['agents']['enabled']), int)
-
-    def test_inline_toml_preserves_original_values(self):
-        cfg = self.layout.config('codex')
-        put(cfg, 'features = { other = true }\nagents = { default_subagent_model = "old" }\n')
-        self.run_cli('--enable-codex-multi-agent', '--codex-subagent-model', 'new')
-        parsed = lite.tomllib.loads(cfg.read_text())
-        self.assertEqual(parsed['agents']['default_subagent_model'], 'new')
-        self.assertTrue(parsed['features']['other'])
-        self.run_cli('--uninstall', '--only', 'codex')
-        self.assertEqual(lite.tomllib.loads(cfg.read_text()), {'features': {'other': True}, 'agents': {'default_subagent_model': 'old'}})
-
-    def test_codex_tuning_preserves_unicode_project_paths_and_escaped_del(self):
-        cfg = self.layout.config('codex')
-        put(cfg, '["\U0001f4be"]\nnote = "escaped\\u007f"\n[projects."C:/work/\U0001f4be"]\ntrust_level = "trusted"\n')
-        original = lite.tomllib.loads(lite.read(cfg))
-        self.run_cli('--only', 'codex', '--codex-subagent-effort', 'high')
-        self.assertEqual(lite.tomllib.loads(lite.read(cfg))['projects'], original['projects'])
-        self.run_cli('--only', 'codex', '--uninstall')
-        self.assertEqual(lite.tomllib.loads(lite.read(cfg)), original)
-
-    def test_symlink_config_format_survives_install_update_uninstall(self):
-        cfg = self.layout.config('codex')
-        target = self.base / 'dotfiles' / 'codex-config'
-        put(target, 'model = "original"\n')
-        cfg.parent.mkdir(parents=True)
-        try:
-            cfg.symlink_to(target)
-        except OSError:
-            self.skipTest('File symlinks require privileges on this platform')
-        self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
-        self.assertTrue(lite.tomllib.loads(target.read_text())['agents']['enabled'])
-        replacement = self.base / 'other-settings'
-        replacement.write_bytes(target.read_bytes())
-        cfg.unlink()
-        cfg.symlink_to(replacement)
-        with self.assertRaisesRegex(lite.SetupError, 'link target changed'):
-            self.run_cli('--only', 'codex', '--uninstall')
-        self.assertEqual(replacement.read_bytes(), target.read_bytes())
-        cfg.unlink()
-        cfg.symlink_to(target)
-        self.run_cli('--only', 'codex')
-        self.run_cli('--only', 'codex', '--uninstall')
-        self.assertTrue(cfg.is_symlink())
-        self.assertEqual(lite.tomllib.loads(target.read_text()), {'model': 'original'})
-
-    def test_invalid_config_fails_before_writes(self):
-        put(self.layout.config('opencode'), '{"permission": ["bad"]}')
-        before = self.snapshot(self.home)
-        with self.assertRaises(lite.SetupError):
-            self.run_cli()
-        self.assertEqual(before, self.snapshot(self.home))
-
-    def test_duplicate_config_requires_explicit_selection(self):
-        put(self.layout.opencode / 'opencode.json', '{}')
-        put(self.layout.opencode / 'opencode.jsonc', '{}')
-        with self.assertRaisesRegex(lite.SetupError, 'Both OpenCode'):
-            self.run_cli()
-        self.run_cli('--opencode-config', str(self.layout.opencode / 'opencode.jsonc'))
-        self.assertEqual((self.layout.opencode / 'opencode.json').read_text(), '{}')
 
     def test_unowned_entry_is_not_overwritten(self):
         p = self.layout.entry('claude', 'superpowers-brainstorming')
@@ -517,68 +328,18 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(lite.plugin_conflicts(lite.Layout(self.home), {'opencode'}), [])
 
     def test_opencode_nested_skills_cannot_shadow_manual_entries(self):
-        name = 'superpowers-brainstorming'
-        for major, directory, declared in [('1', 'other', name), ('2', name, 'Other')]:
-            path = self.layout.opencode / 'skills/team' / directory / 'SKILL.md'
-            put(path, f'---\nname: {declared}\ndescription: User skill\n---\nBody\n')
-            before = self.snapshot(self.home)
-            with self.subTest(major=major), self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable'):
-                self.run_cli('--only', 'opencode', '--opencode-version', major)
-            self.assertEqual(self.snapshot(self.home), before)
-            path.unlink()
-
-    def test_opencode_v1_commands_take_precedence_over_skills(self):
-        name = 'superpowers-brainstorming'
-        config = json.dumps({'command': {name: {'template': 'User command'}}})
-        for relative, content in [('commands/' + name + '.md', 'User command'),
-                                  ('command/' + name + '.md', 'User command'),
-                                  ('commands/other.md', f'---\nname: {name}\n---\nUser command'),
-                                  ('opencode.jsonc', '// User config\n' + config),
-                                  ('config.json', config)]:
-            with self.subTest(relative=relative):
-                path = self.layout.opencode / relative
-                put(path, content)
-                before = self.snapshot(self.home)
-                with self.assertRaisesRegex(lite.SetupError, 'OpenCode v1 command'):
-                    self.run_cli('--only', 'opencode', '--dry-run')
-                self.run_cli('--only', 'opencode', '--name-prefix', 'lite-', '--dry-run')
-                self.run_cli('--only', 'opencode', '--opencode-version', '2', '--dry-run')
-                self.assertEqual(before, self.snapshot(self.home))
-                path.unlink()
-
-    def test_opencode_v1_finds_skills_inside_other_skills(self):
-        parent = self.layout.opencode / 'skills/parent'
-        put(parent / 'SKILL.md', '---\nname: parent\ndescription: Parent\n---\nBody\n')
-        nested = parent / 'superpowers-brainstorming/SKILL.md'
-        put(nested, '---\nname: superpowers-brainstorming\ndescription: Child\n---\nBody\n')
+        path = self.layout.opencode / 'skills/team/superpowers-brainstorming/SKILL.md'
+        put(path, '---\nname: other\n---\nBody\n')
+        before = self.snapshot(self.home)
         with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable'):
-            self.run_cli('--only', 'opencode', '--dry-run')
-        self.run_cli('--only', 'opencode', '--opencode-version', '2', '--dry-run')
-        put(nested, '---\nname: using-superpowers\ndescription: Bootstrap\n---\nBody\n')
-        self.assertEqual(self.run_cli('--only', 'opencode', '--audit'), 1)
-        self.assertTrue(lite.plugin_conflicts(self.layout, {'opencode'}))
-        self.assertEqual(self.run_cli('--only', 'opencode', '--opencode-version', '2', '--audit'), 0)
+            self.run_cli('--only', 'opencode')
+        self.assertEqual(self.snapshot(self.home), before)
 
     def test_opencode_v2_root_skill_would_hide_all_entries(self):
         root = self.layout.opencode / 'skills/SKILL.md'
         put(root, '---\nname: root\ndescription: Root\n---\nBody\n')
         with self.assertRaisesRegex(lite.SetupError, 'prevents discovery'):
-            self.run_cli('--only', 'opencode', '--opencode-version', '2')
-        self.assertFalse(self.layout.manifest.exists())
-        self.run_cli('--only', 'opencode', '--dry-run')
-
-    def test_opencode_v1_checks_explicit_and_project_commands(self):
-        config = self.base / 'custom.json'
-        put(config, '{"command":{"superpowers-writing-plans":{"template":"Custom"}}}')
-        with self.assertRaisesRegex(lite.SetupError, 'OpenCode v1 command'):
-            self.run_cli('--only', 'opencode', '--opencode-config', str(config))
-        project = self.base / 'project'
-        put(project / '.opencode/commands/superpowers-writing-plans.md', 'Project')
-        with patch.object(Path, 'cwd', return_value=project / 'nested'):
-            self.run_cli('--only', 'opencode', '--dry-run')
-            self.layout.isolated = False
-            with self.assertRaisesRegex(lite.SetupError, 'OpenCode v1 command'):
-                self.prepare('--only', 'opencode')
+            self.run_cli('--only', 'opencode')
         self.assertFalse(self.layout.manifest.exists())
 
     def test_codex_audits_standalone_project_hooks(self):
@@ -623,7 +384,7 @@ class InstallerTests(unittest.TestCase):
                 path = project / relative
                 put(path, 'unrelated user skill')
                 with patch.object(Path, 'cwd', return_value=child), self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable'):
-                    lite.check_collision(self.layout, harness, name, self.layout.entry(harness, name), [])
+                    lite.check_collision(self.layout, harness, name, self.layout.entry(harness, name))
                 path.unlink()
                 # Remove this fixture's empty skill directory before the next case.
                 if path.name == 'SKILL.md':
@@ -634,17 +395,17 @@ class InstallerTests(unittest.TestCase):
         name = 'superpowers-brainstorming'
         put(project / '.agents' / 'skills' / name / 'SKILL.md', 'user skill')
         with patch.object(Path, 'cwd', return_value=project):
-            lite.check_collision(self.layout, 'codex', name, self.layout.entry('codex', name), [])
+            lite.check_collision(self.layout, 'codex', name, self.layout.entry('codex', name))
 
     def test_bootstrap_config_and_discovered_plugin_detection(self):
-        for mode in ['v1', 'v2', 'file']:
+        for mode in ['plugin', 'plugins', 'file']:
             with self.subTest(mode=mode):
                 if mode == 'file':
                     p = self.layout.opencode / 'plugins' / 'superpowers.js'
                     put(p, 'export default {}')
                 else:
-                    p = self.layout.config('opencode')
-                    put(p, json.dumps({'plugin' if mode == 'v1' else 'plugins': ['superpowers@git+https://github.com/obra/superpowers.git']}))
+                    p = (self.layout.opencode / 'opencode.json')
+                    put(p, json.dumps({mode: ['superpowers@git+https://github.com/obra/superpowers.git']}))
                 with self.assertRaisesRegex(lite.SetupError, 'bootstrap/plugin'):
                     self.run_cli()
                 p.unlink()
@@ -665,77 +426,18 @@ class InstallerTests(unittest.TestCase):
                 entry.parent.rmdir()
         self.assertFalse(self.layout.manifest.exists())
 
-    def test_legacy_migration_cleans_only_owned_paths(self):
-        shared = self.home / '.agents' / 'skills' / 'superpowers-brainstorming'
-        put(shared / 'SKILL.md', 'old skill')
-        put(shared / lite.MARKER, json.dumps({'source': lite.REPO, 'upstream_name': 'brainstorming', 'installed': 'old'}))
-        link = self.layout.claude / 'skills' / shared.name
-        link.parent.mkdir(parents=True)
-        try:
-            link.symlink_to(shared, target_is_directory=True)
-        except OSError:
-            shutil.copytree(shared, link)
-        unrelated = self.home / '.agents' / 'skills' / 'unrelated' / 'SKILL.md'
-        put(unrelated, 'untouched')
-        put(self.layout.config('opencode'), '{"permission":{"skill":{"superpowers-brainstorming":"ask","unrelated":"allow"}}}')
-        put(self.home / '.profile', 'user config\n# superpowers-lite:env:begin\nexport OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1\n# superpowers-lite:env:end\n')
-        shell = self.home / '.bashrc'
-        shell.write_bytes(b'\xef\xbb\xbf# User\r\n# superpowers-lite:env:begin\r\n'
-                          b'export OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1\r\n# superpowers-lite:env:end\r\n# Keep')
-        with self.assertRaisesRegex(lite.SetupError, 'Legacy shared'):
-            self.run_cli()
-        with self.assertRaisesRegex(lite.SetupError, 'must include'):
-            self.run_cli('--migrate-legacy', '--only', 'codex')
-        self.run_cli('--migrate-legacy')
-        self.assertFalse(lite.exists(shared))
-        self.assertFalse(lite.exists(link))
-        self.assertEqual(unrelated.read_text(), 'untouched')
-        self.assertEqual((self.home / '.profile').read_text(), 'user config\n')
-        self.assertEqual(shell.read_bytes(), b'\xef\xbb\xbf# User\r\n# Keep')
-        cfg = json.loads(self.layout.config('opencode').read_text())
-        self.assertEqual(cfg['permission']['skill']['unrelated'], 'allow')
-        self.assertEqual(cfg['permission']['skill']['superpowers-brainstorming'], 'deny')
-
-    def test_wrong_source_marker_is_not_owned(self):
-        p = self.home / '.agents' / 'skills' / 'superpowers-brainstorming'
-        put(p / 'SKILL.md', 'untouched')
-        put(p / lite.MARKER, '{}')
-        with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable'):
-            self.run_cli('--migrate-legacy')
-        self.assertTrue(p.exists())
-
-    def test_shell_cleanup_requires_migration(self):
-        shell = self.home / '.bashrc'
-        block = ('# superpowers-lite:env:begin\nexport OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1\n'
-                 '# superpowers-lite:env:end\n')
-        put(shell, block)
-        self.run_cli('--only', 'opencode')
-        self.assertEqual(shell.read_text(), block)
-        self.run_cli('--only', 'opencode', '--migrate-legacy')
-        self.assertEqual(shell.read_text(), '')
-
-    def test_migration_refuses_to_remove_edited_shell_blocks(self):
-        shell = self.home / '.profile'
-        put(shell, '# superpowers-lite:env:begin\nexport KEEP_THIS=yes\n'
-                   '# superpowers-lite:env:begin\nexport OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1\n'
-                   '# superpowers-lite:env:end\n')
-        before = self.snapshot(self.home)
-        with self.assertRaisesRegex(lite.SetupError, 'environment block'):
-            self.run_cli('--only', 'opencode', '--migrate-legacy')
-        self.assertEqual(self.snapshot(self.home), before)
-
     def test_uninstall_does_not_migrate_or_rewrite_unowned_files(self):
         self.run_cli('--only', 'opencode')
         legacy = self.home / '.agents/skills/old-skill' / lite.MARKER
         put(legacy, json.dumps({'source': lite.REPO, 'installed': 'old'}))
         fish = self.home / '.config/fish/conf.d/superpowers-lite.fish'
-        put(fish, f'set -gx {lite.ENV_VAR} 1\n')
+        put(fish, 'set -gx OPENCODE_DISABLE_CLAUDE_CODE_SKILLS 1\n')
         path = self.layout.opencode / 'AGENTS.md'
         note = b'<!-- superpowers-lite:old:begin -->\nKeep this.\n<!-- superpowers-lite:old:end -->\n'
-        path.write_bytes(path.read_bytes() + note)
+        path.write_bytes(note)
         self.run_cli('--only', 'opencode', '--uninstall')
         self.assertTrue(legacy.exists())
-        self.assertEqual(fish.read_text(), f'set -gx {lite.ENV_VAR} 1\n')
+        self.assertEqual(fish.read_text(), 'set -gx OPENCODE_DISABLE_CLAUDE_CODE_SKILLS 1\n')
         self.assertEqual(path.read_bytes(), note)
 
     def test_name_length_and_harness_typo(self):
@@ -758,30 +460,6 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((self.layout.store / 'install.lock').exists())
         self.assertFalse(list(self.home.rglob('.superpowers-lite-new-*')))
         self.assertFalse(list(self.home.rglob('.superpowers-lite-old-*')))
-
-    def test_update_refuses_user_changed_owned_permission(self):
-        self.run_cli()
-        path = self.layout.config('opencode')
-        config = json.loads(path.read_text())
-        config['permission']['skill']['superpowers-brainstorming'] = 'allow'
-        path.write_text(json.dumps(config))
-        before = self.snapshot(self.home)
-        with self.assertRaisesRegex(lite.SetupError, 'User-modified owned setting'):
-            self.run_cli()
-        self.assertEqual(before, self.snapshot(self.home))
-        self.run_cli('--uninstall', '--only', 'opencode')
-        self.assertEqual(json.loads(path.read_text())['permission']['skill']['superpowers-brainstorming'], 'allow')
-
-    def test_update_refuses_user_deleted_owned_permission(self):
-        self.run_cli()
-        path = self.layout.config('opencode')
-        config = json.loads(path.read_text())
-        del config['permission']['skill']['superpowers-brainstorming']
-        path.write_text(json.dumps(config))
-        before = self.snapshot(self.home)
-        with self.assertRaisesRegex(lite.SetupError, 'User-modified owned setting'):
-            self.run_cli()
-        self.assertEqual(before, self.snapshot(self.home))
 
     def test_old_unmarked_bootstrap_instructions_block_install(self):
         put(self.layout.codex / 'AGENTS.md', 'Run ~/.codex/superpowers/superpowers-codex bootstrap before work.\n')
@@ -966,34 +644,6 @@ class InstallerTests(unittest.TestCase):
             plan.apply()
         self.assertEqual(p.read_text(), 'concurrent change')
 
-    def test_config_edit_during_planning_is_preserved(self):
-        cfg = self.layout.config('codex')
-        put(cfg, 'model = "original"\n')
-        original = lite.ConfigEdit.result
-        def user_edit(edit):
-            result = original(edit)
-            if edit.path == cfg:
-                put(cfg, 'model = "user-choice"\n')
-            return result
-        with patch.object(lite.ConfigEdit, 'result', user_edit):
-            with self.assertRaisesRegex(lite.SetupError, 'Changed since reading'):
-                self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
-        self.assertEqual(lite.tomllib.loads(cfg.read_text()), {'model': 'user-choice'})
-        self.assertFalse(self.layout.manifest.exists())
-
-    def test_config_created_during_planning_is_preserved(self):
-        cfg = self.layout.config('opencode')
-        original = lite.ConfigEdit.result
-        def user_create(edit):
-            result = original(edit)
-            if edit.path == cfg:
-                put(cfg, '{"model":"user-choice"}')
-            return result
-        with patch.object(lite.ConfigEdit, 'result', user_create):
-            with self.assertRaisesRegex(lite.SetupError, 'Changed since reading'):
-                self.run_cli('--only', 'opencode')
-        self.assertEqual(json.loads(cfg.read_text()), {'model': 'user-choice'})
-
     def test_uninstall_one_harness_keeps_other_libraries(self):
         self.run_cli()
         before = self.manifest()
@@ -1009,7 +659,7 @@ class InstallerTests(unittest.TestCase):
         self.run_cli('--uninstall', '--prune')
         self.assertEqual(self.manifest()['harnesses'], {})
         self.assertEqual(list((self.layout.store / 'bundles').iterdir()), [])
-        self.assertFalse(self.layout.config('opencode').exists())
+        self.assertFalse((self.layout.opencode / 'opencode.json').exists())
 
     def test_deferred_prune_after_last_uninstall_verifies_unused_libraries(self):
         prune = ['--home', str(self.home), '--uninstall', '--prune']
@@ -1095,200 +745,6 @@ array = [1, 2, 3]
             with self.assertRaises(lite.SetupError):
                 lite.extract_archive(data.getvalue(), Path(tmp) / 'bad')
             self.assertFalse((Path(tmp) / 'escape').exists())
-
-
-class RefUpdateTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='lite-ref-tests-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
-        self.previous = self.base / 'previous-source'
-        self.candidate = self.base / 'candidate-source'
-        for name in lite.DEFAULT_SKILLS:
-            put(self.previous / 'skills' / name / 'SKILL.md', f'---\nname: {name}\ndescription: Example\n---\nFollow the workflow.\n')
-        put(self.previous / 'skills/brainstorming/scripts/helper', '#!/bin/sh\necho original\n')
-        put(self.previous / 'skills/brainstorming/reviewer.md', 'Review {{TASK}} carefully.\n')
-        shutil.copytree(self.previous, self.candidate)
-        self.script = self.base / 'superpowers-lite.py'
-        self.original = (f"# preserve this file\r\nDEFAULT_REF = '{lite.DEFAULT_REF}'\r\n# trailing comment\r\n").encode()
-        self.script.write_bytes(self.original)
-        self.latest = 'a' * 40
-        self.actual_fetch = lite.fetch_source
-
-    def fetch(self, ref, local, temporary):
-        if local:
-            return self.actual_fetch(ref, local, temporary)
-        temporary.mkdir(parents=True)
-        return (self.candidate if ref == 'HEAD' else self.previous), {'git_commit': self.latest if ref == 'HEAD' else lite.DEFAULT_REF}
-
-    def update(self, dry_run=False):
-        with patch.object(lite, '__file__', str(self.script)), patch.object(lite, 'fetch_source', side_effect=self.fetch), contextlib.redirect_stdout(io.StringIO()):
-            lite.update_default_ref(dry_run)
-
-    def assert_rejected(self, message):
-        with self.assertRaisesRegex(lite.SetupError, message):
-            self.update()
-        self.assertEqual(self.script.read_bytes(), self.original)
-        self.assertFalse((self.base / '.superpowers-lite-ref.lock').exists())
-
-    def test_prose_update_runs_installation_checks_and_only_changes_pin(self):
-        put(self.previous / 'package.json', '{"version":"7.0.0","type":"module"}')
-        put(self.candidate / 'package.json', '{"version":"7.1.0","type":"module"}')
-        path = self.candidate / 'skills/brainstorming/SKILL.md'
-        put(path, path.read_text() + '\nClarify the desired outcome with the user.\n')
-        self.update()
-        self.assertEqual(self.script.read_bytes(), self.original.replace(lite.DEFAULT_REF.encode(), self.latest.encode()))
-
-    @unittest.skipIf(os.name == 'nt', 'POSIX executable permission check')
-    def test_update_preserves_script_permissions(self):
-        self.script.chmod(0o750)
-        self.update()
-        self.assertEqual(stat.S_IMODE(self.script.stat().st_mode), 0o750)
-
-    def test_dry_run_preserves_script(self):
-        self.update(dry_run=True)
-        self.assertEqual(self.script.read_bytes(), self.original)
-
-    def test_current_pin_does_not_rewrite_script(self):
-        self.latest = lite.DEFAULT_REF
-        self.update()
-        self.assertEqual(self.script.read_bytes(), self.original)
-
-    def test_removed_template_is_reported(self):
-        (self.candidate / 'skills/brainstorming/reviewer.md').unlink()
-        self.assert_rejected('Removed bundled file: skills/brainstorming/reviewer.md')
-
-    def test_changed_helper_is_reported(self):
-        put(self.candidate / 'skills/brainstorming/scripts/helper', '#!/bin/sh\necho changed\n')
-        self.assert_rejected('Changed helper')
-
-    def test_node_module_type_change_requires_review(self):
-        put(self.previous / 'package.json', '{"type":"module"}')
-        put(self.candidate / 'package.json', '{"type":"commonjs"}')
-        self.assert_rejected('Changed helper or non-prose asset requires review: package.json')
-
-    def test_visual_companion_cannot_lose_its_version_on_update(self):
-        put(self.previous / 'package.json', '{"type":"module","version":"7.1.0"}')
-        for package in ({'type': 'module'}, {'type': 'module', 'version': ''}):
-            with self.subTest(package=package):
-                put(self.candidate / 'package.json', json.dumps(package))
-                self.assert_rejected('package.json')
-
-    def test_new_helper_requires_review(self):
-        put(self.candidate / 'skills/brainstorming/scripts/new-helper', '#!/bin/sh\necho new\n')
-        self.assert_rejected('Added helper')
-
-    def test_behavioral_metadata_is_reported(self):
-        put(self.candidate / 'skills/brainstorming/SKILL.md', '---\nname: brainstorming\nhooks: {}\n---\nDo work.\n')
-        self.assert_rejected('unsupported upstream frontmatter')
-
-    def test_indented_behavioral_metadata_is_reported(self):
-        put(self.candidate / 'skills/brainstorming/SKILL.md',
-            '---\n# Upstream header\n  name: brainstorming\n  hooks: {}\n---\nDo work.\n')
-        self.assert_rejected('unsupported upstream frontmatter')
-
-    def test_changed_executable_example_is_reported(self):
-        path = self.candidate / 'skills/brainstorming/SKILL.md'
-        put(path, path.read_text() + '\n```sh\nnew-helper --changed-interface\n```\n')
-        self.assert_rejected('Executable/example code blocks changed')
-
-    def test_new_broken_reference_is_reported(self):
-        path = self.candidate / 'skills/brainstorming/SKILL.md'
-        put(path, path.read_text() + '\nRead [instructions](missing.md).\n')
-        self.assert_rejected('New unresolved reference.*missing.md')
-
-    def test_new_missing_skill_reference_is_reported(self):
-        path = self.candidate / 'skills/brainstorming/SKILL.md'
-        put(path, path.read_text() + '\nUse superpowers:missing-skill.\n')
-        self.assert_rejected('New unresolved reference.*superpowers:missing-skill')
-
-    def test_helper_commands_in_references_use_the_skill_directory(self):
-        reference = self.candidate / 'skills/brainstorming/references/review.md'
-        put(reference, 'Run `bash scripts/helper ARG` and `scripts/helper`. Read [notes](notes.md).\n')
-        put(reference.with_name('notes.md'), 'Extra instructions.\n')
-        self.assertEqual(lite.unresolved_references(self.candidate), set())
-        put(reference, 'Run `bash scripts/missing ARG`.\n')
-        self.assert_rejected('New unresolved reference.*scripts/missing')
-
-    def test_updater_exercises_nondefault_entries(self):
-        # A new upstream skill must work with Lite's default prefix as well.
-        name = 'a' * 60
-        put(self.candidate / 'skills' / name / 'SKILL.md', f'---\nname: {name}\n---\nUse this skill.\n')
-        self.assert_rejected('invalid final name')
-
-    def test_existing_unresolved_reference_does_not_block_prose(self):
-        for root in (self.previous, self.candidate):
-            path = root / 'skills/brainstorming/SKILL.md'
-            put(path, path.read_text() + '\n[repository docs](../../docs/guide.md)\n')
-        self.update()
-
-    def test_template_substitution_changes_are_reported(self):
-        put(self.candidate / 'skills/brainstorming/reviewer.md', 'Review {{DIFFERENT_TASK}} carefully.\n')
-        self.assert_rejected('Template/runtime substitutions changed')
-
-    def test_bracketed_prompt_fields_are_checked_outside_code_blocks(self):
-        path = 'skills/brainstorming/reviewer.md'
-        put(self.previous / path, 'Read [BRIEF_FILE]. Write [REPORT_FILE].\n')
-        put(self.candidate / path, 'Read [TASK_FILE]. Write [REPORT_FILE].\n')
-        self.assert_rejected('Template/runtime substitutions changed')
-
-    def test_repeated_prompt_field_cannot_disappear(self):
-        path = 'skills/brainstorming/reviewer.md'
-        put(self.previous / path, 'Read [BRIEF_FILE]. Cite [BRIEF_FILE].\n')
-        put(self.candidate / path, 'Read [BRIEF_FILE].\n')
-        self.assert_rejected('Template/runtime substitutions changed')
-
-    def test_indented_bash_fence_inside_reviewer_prompt(self):
-        # Superpowers 7.1 embeds an indented Bash example in a fenced prompt.
-        path = 'skills/brainstorming/reviewer.md'
-        prompt = '```\nReviewer:\n    ```bash\n    git diff [BASE_SHA]..[HEAD_SHA]\n    ```\n    Check the plan.\n```\n'
-        put(self.previous / path, prompt)
-        put(self.candidate / path, 'Read the [FAQ](#faq).\n' + prompt)
-        with patch.object(lite, 'validate_ref_installations'):
-            self.update(dry_run=True)
-        put(self.candidate / path, prompt.replace('git diff', 'git log'))
-        self.assert_rejected('Executable/example code blocks changed')
-        put(self.candidate / path, prompt.removesuffix('```\n'))
-        self.assert_rejected('Unclosed Markdown code fence')
-
-    def test_failed_installation_validation_preserves_pin(self):
-        with patch.object(lite, 'validate_ref_installations', side_effect=lite.SetupError('fixture incompatibility')):
-            self.assert_rejected('fixture incompatibility')
-
-    def test_concurrent_script_edit_is_preserved(self):
-        def edit(*args):
-            self.script.write_bytes(self.original + b'# user edit\n')
-        with patch.object(lite, 'validate_ref_installations', side_effect=edit):
-            with self.assertRaisesRegex(lite.SetupError, 'changed during validation'):
-                self.update()
-        self.assertTrue(self.script.read_bytes().endswith(b'# user edit\n'))
-
-    def test_network_failure_cleans_up_lock(self):
-        with patch.object(lite, '__file__', str(self.script)), patch.object(lite, 'fetch_source', side_effect=OSError('network unavailable')):
-            with self.assertRaisesRegex(OSError, 'network unavailable'):
-                lite.update_default_ref()
-        self.assertEqual(self.script.read_bytes(), self.original)
-        self.assertFalse((self.base / '.superpowers-lite-ref.lock').exists())
-
-    def test_replacement_failure_preserves_script_and_cleans_stage(self):
-        with patch.object(lite, 'validate_ref_installations'), patch.object(lite.os, 'replace', side_effect=OSError('replacement failure')):
-            with self.assertRaisesRegex(OSError, 'replacement failure'):
-                self.update()
-        self.assertEqual(self.script.read_bytes(), self.original)
-        self.assertFalse(list(self.base.glob('.superpowers-ref-*')))
-        self.assertFalse((self.base / '.superpowers-lite-ref.lock').exists())
-
-    def test_concurrent_updater_cannot_remove_existing_lock(self):
-        lock = self.base / '.superpowers-lite-ref.lock'
-        put(lock, '')
-        with self.assertRaisesRegex(lite.SetupError, 'updater lock exists'):
-            self.update()
-        self.assertTrue(lock.exists())
-        self.assertEqual(self.script.read_bytes(), self.original)
-
-    def test_updater_rejects_install_flags(self):
-        with self.assertRaisesRegex(lite.SetupError, 'accepts only --dry-run'):
-            lite.main(['--update-default-ref', '--only', 'codex'])
 
 
 if __name__ == '__main__':
