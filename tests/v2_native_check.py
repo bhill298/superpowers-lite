@@ -1,6 +1,7 @@
-"""Native OpenCode V2 API probes under WSL, confined to a temporary HOME."""
-import contextlib
+"""Native OpenCode v2 API probes confined to a temporary home."""
+import argparse
 import base64
+import contextlib
 import http.server
 import io
 import json
@@ -21,7 +22,13 @@ from lite_test_support import lite
 
 
 def main():
-    binary = BASE / '.superpowers-review' / 'opencode-v2-bin' / 'opencode'
+    fixture = BASE / '.superpowers-review' / 'opencode-v2-bin' / ('opencode.exe' if os.name == 'nt' else 'opencode')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=fixture, help='native OpenCode v2 executable, without a launcher')
+    binary = parser.parse_args().binary.absolute()
+    if not binary.is_file() or binary.name.lower() != fixture.name:
+        parser.error(f'Place OpenCode v2 at {fixture} or pass --binary with the path to {fixture.name}.')
+    platform = 'windows' if os.name == 'nt' else 'linux'
     with tempfile.TemporaryDirectory(prefix='lite-v2-') as tmp:
         root = Path(tmp)
         home = root / 'home'
@@ -32,7 +39,8 @@ def main():
         for key in ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION',
                     'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT', lite.ENV_VAR]:
             env.pop(key, None)
-        env.update({'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config'), 'XDG_DATA_HOME': str(home / '.local/share'),
+        env.update({'HOME': str(home), 'USERPROFILE': str(home),
+                    'XDG_CONFIG_HOME': str(home / '.config'), 'XDG_DATA_HOME': str(home / '.local/share'),
                     'XDG_STATE_HOME': str(home / '.local/state'), 'XDG_CACHE_HOME': str(home / '.cache'),
                     'OPENCODE_DISABLE_MODELS_FETCH': '1', 'OPENCODE_PASSWORD': 'local-test-only', 'OPENCODE_SERVER_PASSWORD': 'local-test-only'})
         env['PATH'] = str(binary.parent) + os.pathsep + env['PATH']
@@ -41,6 +49,8 @@ def main():
         (layout.claude / 'CLAUDE.md').write_text('FIXTURE_EXISTING_CLAUDE_RULE\n')
         with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()):
             version_tuple = lite.opencode_version(None)
+            if version_tuple[0] != 2:
+                raise SystemExit(f'Expected OpenCode v2 at {binary}.')
             lite.main(['--home', str(home), '--source', str(BASE / '.superpowers-review' / 'upstream'),
                        '--only', 'opencode'])
         assert lite.load_manifest(layout)['harnesses']['opencode']['opencode_major'] == 2
@@ -77,13 +87,14 @@ def main():
             result = check(api, home, version)
         finally:
             try:
-                (BASE / '.superpowers-review' / 'v2-native-files.log').write_text('\n'.join(p.read_text(errors='replace') for p in home.rglob('*.log')))
+                (BASE / '.superpowers-review' / f'v2-{platform}-native-files.log').write_text(
+                    '\n'.join(p.read_text(encoding='utf-8', errors='replace') for p in home.rglob('*.log')), encoding='utf-8')
             finally:
                 cleanup.close()
         if version_tuple >= (2, 3, 1):
             check_instructions(binary, env, project, layout)
             result['global_guidance_and_claude_fallback'] = 'localhost mock'
-        (BASE / '.superpowers-review' / 'v2-linux-native-results.json').write_text(json.dumps(result, indent=2))
+        (BASE / '.superpowers-review' / f'v2-{platform}-native-results.json').write_text(json.dumps(result, indent=2))
         print(json.dumps(result, indent=2))
 
 
@@ -118,7 +129,7 @@ def check_instructions(binary, env, project, layout):
         try:
             subprocess.run([str(binary), 'run', '--model', 'lite/fixture', 'Explain a basic function.'],
                            cwd=project, env={**env, 'LITE_MOCK': 'local-fixture-only'},
-                           capture_output=True, timeout=45, check=True)
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=True)
         finally:
             mock.shutdown()
     requests = [json.dumps(body) for body in captured]
