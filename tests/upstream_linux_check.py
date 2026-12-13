@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,11 @@ def check_visuals(bundle, base):
     env = {k: v for k, v in os.environ.items() if not k.startswith('BRAINSTORM_')}
     env.update({'BRAINSTORM_DIR': str(session), 'BRAINSTORM_HOST': '127.0.0.1',
                 'BRAINSTORM_URL_HOST': '127.0.0.1', 'SUPERPOWERS_DISABLE_TELEMETRY': '1'})
+    # The companion picks a random high port, which Windows can reserve.
+    # Ask the OS for an available one. The companion prints 0 if given 0.
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        env['BRAINSTORM_PORT'] = str(sock.getsockname()[1])
     server = skills / 'brainstorming/scripts/server.cjs'
     with subprocess.Popen(['node', str(server)], cwd=base, env=env, stdout=subprocess.DEVNULL) as proc:
         try:
