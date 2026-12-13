@@ -1,4 +1,4 @@
-# Superpowers Lite 2.3.2
+# Superpowers Lite 2.3.3
 
 Superpowers Lite installs manual commands for Codex, OpenCode, Claude Code, Pi and Antigravity CLI. You start a workflow by name. The agent can then load the other Superpowers skills that workflow calls for. Lite adds a short reminder to your global instructions by default. It doesn't install a startup hook.
 
@@ -13,7 +13,7 @@ python .\superpowers-lite.py --only codex,opencode,claude,pi,antigravity
 
 Omitting `--only` selects harnesses found on PATH or with an existing configuration directory. Explicit `--only` also works before the harness is installed.
 
-Lite detects OpenCode's version from the CLI. It supports v1 starting at 1.18.30 and v2 starting at 2.0.4. If detection is unavailable, use `--opencode-version 1` or `--opencode-version 2` for the current behavior of that major version. For older v2 installs, give the full version (for example, `--opencode-version 2.0.16`) so Lite knows whether to preserve Claude's instruction fallback.
+Lite runs `opencode --version` in a temporary profile so version detection leaves your OpenCode profile untouched. It supports v1 starting at 1.18.30 and v2 starting at 2.0.4. If detection is unavailable, use `--opencode-version 1` or `--opencode-version 2` for the current behavior of that major version. For older v2 installs, give the full version (for example, `--opencode-version 2.0.16`) so Lite knows whether to preserve Claude's instruction fallback.
 
 Restart affected harness sessions after installation. The default entry points are:
 
@@ -70,7 +70,7 @@ To upgrade, rerun the installer with your desired harnesses and `--skills` selec
 
 The block is enclosed by `<!-- superpowers-lite:workflow-<harness>:begin -->` and the matching `:end -->` marker. Ownership is recorded in the manifest. Updates replace only an unchanged owned block; uninstall removes it and removes an installer-created file only if nothing else remains. Existing user text, UTF-8 BOMs, and line endings outside the block are preserved. Edited, missing, malformed, duplicate, or unowned blocks stop replacement rather than silently overwriting instructions. Symlinks are retained and their resolved targets tracked; retargeting a managed file requires reconciliation. Project instruction files are not edited.
 
-OpenCode v1 and [v2 starting at 2.3.1](https://github.com/anomalyco/opencode/pull/64474) read `~/.claude/CLAUDE.md` when there's no global `AGENTS.md`. When Lite creates `AGENTS.md`, it keeps those existing rules available by adding the Claude file to OpenCode's `instructions` list. Lite skips this step if the fallback is disabled, the file is empty or it contains only Lite's reminder. Uninstall removes the path Lite added, even if you added or reordered other paths. If you already listed the Claude file, Lite leaves it in place.
+OpenCode v1 and [v2 starting at 2.3.1](https://github.com/anomalyco/opencode/pull/64474) read `~/.claude/CLAUDE.md` when there's no global `AGENTS.md`. When Lite creates `AGENTS.md`, it keeps those existing rules available by adding the Claude file to OpenCode's `instructions` list. Lite skips this step if the fallback is disabled, the file is empty or it contains only Lite's reminder. If you already listed the file as `~/.claude/CLAUDE.md` or by its absolute path, Lite keeps your entry. On Windows, it recognizes both slash styles. Uninstall removes only the path Lite added, even if you added or reordered other paths.
 
 If you add an override file for Codex or Pi, rerun the installer to move the reminder. Pi uses an existing override even if it's empty. [Pi added overrides in 0.84.0](https://github.com/earendil-works/pi/releases/tag/v0.84.0). If you use an older Pi, keep the override out of its agent directory so Lite and Pi pick the same file.
 
@@ -119,7 +119,9 @@ Normal installation honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_D
 
 `--home <directory>` creates an isolated installation and ignores inherited harness path overrides. It is useful for testing or preparing a separate home; it does not reconfigure running CLIs to use that home. Explicit `--opencode-config` still applies. Lite refuses blank `--home` and `--only` values so an empty variable can't accidentally select your regular home or all installed harnesses.
 
-The installer parses JSONC and TOML, preserves their values, and validates serialization before changing any target. When a config needs a rewrite, formatting and comments are not preserved in the active file; the original file is retained in the transaction backup. Unchanged configs are not rewritten. Configuration changes are recorded per key, including previous values. Uninstall preserves subsequent user edits. An update refuses to reapply an owned setting that you changed or deleted. Starting with 2.3.0, Lite records the resolved path for owned config settings. If you use a symlink, uninstall with the original target before repointing it.
+Lite rewrites a JSONC or TOML file only when a setting needs to change. A rewrite loses comments and formatting. The transaction backup keeps the original file. If a JSON number would lose precision or fall outside the supported range, Lite stops before writing any changes.
+
+Lite records each setting's previous value. Uninstall preserves later user edits. An update refuses to reapply an owned setting that you changed or deleted. Starting with 2.3.0, Lite records the resolved path for owned config settings. If you use a symlink, uninstall with the original target before repointing it.
 
 Codex multi-agent and model preferences are **opt-in global settings**, not settings scoped to Superpowers:
 
@@ -199,7 +201,9 @@ Every install builds and validates its complete plan before applying changes. Li
 python superpowers-lite.py --recover
 ```
 
-Recovery rolls back an incomplete transaction or finishes archiving backups for a committed one. If a file has changed or a needed backup is missing or edited, recovery stops and keeps the lock. Review the paths in the error before retrying. The transaction journal maps original paths to archived backups under `~/.local/share/superpowers-lite/transactions/<id>/backups/<index>`. Backups can contain private configuration. Lite doesn't revert earlier successful transactions or guarantee recovery from power loss.
+Recovery rolls back an incomplete transaction or finishes archiving backups for a committed one. Rollback stops if it would overwrite a later edit. Recovery checks both pending and archived backups against the journal. If a required backup is missing, changed or conflicts with an existing archive, Lite keeps the lock. Review the paths in the error before retrying.
+
+The transaction journal maps original paths to backups under `~/.local/share/superpowers-lite/transactions/<id>/backups/<index>`. For a symlink, `<index>.link.json` records the original path and link target. Backups can contain private configuration. Lite doesn't revert earlier successful transactions or guarantee recovery from power loss.
 
 ## Supported subset and remaining tradeoffs
 
@@ -212,18 +216,19 @@ Recovery rolls back an incomplete transaction or finishes archiving backups for 
 
 ## Verification performed
 
-### Lite 2.3.2 with Superpowers 7.1.0
+### Lite 2.3.3 with Superpowers 7.1.0
 
-On December 12, 2026, the upgrade test started with Lite 2.2.2 and Superpowers 6.4.1 in temporary homes on Windows and Ubuntu. It updated to Lite 2.3.1, then installed all 13 entries for each of the five harnesses with 2.3.2. With both OpenCode adapters, the dry run left the home unchanged and repeating the install made no changes. Uninstall with `--prune` removed all 65 entries and unused bundles, restored the original Codex settings and preserved the existing Claude instructions.
+On December 12, 2026, the upgrade test started with Lite 2.2.2 and Superpowers 6.4.1 in temporary homes on Windows and Ubuntu. It updated to Lite 2.3.2, then installed all 13 entries for each of the five harnesses with 2.3.3. With both OpenCode adapters, the dry run left the home unchanged and repeating the install made no changes. Uninstall with `--prune` removed all 65 entries and unused bundles, restored the original Codex settings and preserved the existing Claude instructions.
 
 | Check | Result |
 |---|---|
-| Ubuntu under WSL, Python 3.14.4 | All 154 tests passed |
-| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 149 tests. Four symlink checks and one POSIX permissions check skipped. All five ran on Ubuntu. |
+| Ubuntu under WSL, Python 3.14.4 | All 160 tests passed. |
+| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 154 tests. Windows skipped five symlink checks and one POSIX permissions check. All six passed on Ubuntu. |
 | Windows Git Bash and Ubuntu Bash | The pinned download installed successfully. The helpers separated same-name plans, extracted a single task, wrote a review diff and returned a failing test's exit code without changing the ledger. |
 | Windows, Node 24.16.0 and Graphviz 16.1.2 | The visual companion served a test screen with the upstream version. The graph renderer produced individual and combined SVGs. |
-| Codex 0.177.3 and Claude Code 2.1.341 | Ordinary prompts omitted the manual entries. Explicit invocation loaded the entry. Codex also read the override file and accepted the opt-in agent settings. |
-| OpenCode 1.18.30 and 1.19.6 on Windows, 2.5.1 on Windows and Ubuntu | Three stable entries, manual activation, global reminder and existing Claude rules preserved. The v2 check also exercised version detection. |
+| Codex 0.177.3 and Claude Code 2.1.341 | Ordinary prompts omitted the manual entries. Explicit invocation loaded the brainstorming entry. Codex read the override file and accepted all seven subagent effort settings in separate prompt checks. |
+| OpenCode 1.18.30 and 1.19.6 on Windows | Three stable entries. The brainstorming command expanded without advertising the skill to the model. The prompt included the global reminder and existing Claude rules. |
+| OpenCode 2.0.4, 2.0.16, 2.3.1 and 2.5.1 on Windows, 2.5.1 on Ubuntu | Version detection, stable discovery, manual-only metadata and explicit activation passed. On 2.3.1 and 2.5.1, the prompt also included the global reminder and existing Claude rules. |
 | Pi 0.79.9 and 1.10.0 | Manual expansion worked with command discovery disabled, with and without a test delegation extension. Pi loaded the reminder from `CLAUDE.md` on 0.79.9 and `AGENTS.override.md` on 1.10.0. Uninstall preserved existing rules and settings. |
 | Antigravity CLI 1.5.12 | All 13 commands expanded. The CLI read each private skill and the platform notes in full. Reinstall and uninstall passed. |
 
