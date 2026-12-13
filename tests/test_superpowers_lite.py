@@ -303,6 +303,29 @@ class InstallerTests(unittest.TestCase):
         self.run_cli('--only', 'codex', '--uninstall')
         self.assertEqual(lite.tomllib.loads(cfg.read_text()), {'features': {'multi_agent': False}})
 
+    def test_uninstall_preserves_a_config_the_user_cleared(self):
+        self.run_cli('--only', 'codex,opencode', '--enable-codex-multi-agent')
+        files = {self.layout.config('codex'): '# I removed these settings.\n',
+                 self.layout.config('opencode'): '{ /* No global permissions */ }\n'}
+        for path, content in files.items():
+            put(path, content)
+        self.run_cli('--only', 'codex,opencode', '--uninstall')
+        for path, content in files.items():
+            self.assertEqual(path.read_bytes(), content.encode())
+
+    def test_codex_setting_ownership_distinguishes_integers_from_booleans(self):
+        cfg = self.layout.config('codex')
+        self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
+        put(cfg, 'agents.enabled = 1\n')
+        with self.assertRaisesRegex(lite.SetupError, 'User-modified owned setting'):
+            self.run_cli('--only', 'codex')
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertEqual(cfg.read_text(), 'agents.enabled = 1\n')
+        self.run_cli('--only', 'codex', '--enable-codex-multi-agent')
+        self.assertIs(lite.tomllib.loads(cfg.read_text())['agents']['enabled'], True)
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertIs(type(lite.tomllib.loads(cfg.read_text())['agents']['enabled']), int)
+
     def test_inline_toml_preserves_original_values(self):
         cfg = self.layout.config('codex')
         put(cfg, 'features = { other = true }\nagents = { default_subagent_model = "old" }\n')
@@ -578,6 +601,16 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(shell.read_text(), block)
         self.run_cli('--only', 'opencode', '--migrate-legacy')
         self.assertEqual(shell.read_text(), '')
+
+    def test_migration_refuses_to_remove_edited_shell_blocks(self):
+        shell = self.home / '.profile'
+        put(shell, '# superpowers-lite:env:begin\nexport KEEP_THIS=yes\n'
+                   '# superpowers-lite:env:begin\nexport OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1\n'
+                   '# superpowers-lite:env:end\n')
+        before = self.snapshot(self.home)
+        with self.assertRaisesRegex(lite.SetupError, 'environment block'):
+            self.run_cli('--only', 'opencode', '--migrate-legacy')
+        self.assertEqual(self.snapshot(self.home), before)
 
     def test_uninstall_does_not_migrate_or_rewrite_unowned_files(self):
         self.run_cli('--only', 'opencode')

@@ -41,8 +41,8 @@ ENV_VAR = 'OPENCODE_DISABLE_CLAUDE_CODE_SKILLS'
 HARNESSES = ('codex', 'opencode', 'claude', 'pi', 'antigravity')
 NAME_RE = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*\Z')
 OLD_BLOCK_RE = re.compile(
-    r'\r?\n?<!-- superpowers-lite:(\w+):begin -->(?:(?!<!-- superpowers-lite:).)*'
-    r'<!-- superpowers-lite:\1:end -->\r?\n?', re.S)
+    r'^<!-- superpowers-lite:(codex|opencode|claude):begin -->\r?\n(?:(?!<!-- superpowers-lite:).)*'
+    r'^<!-- superpowers-lite:\1:end -->(?:\r?\n|\Z)', re.M | re.S)
 UNSPECIFIED = object()
 WORKFLOW_GUIDANCE = '''## Superpowers Lite: explicitly started workflows
 
@@ -505,7 +505,7 @@ class ConfigEdit:
 
     def put(self, path, value):
         present, old = get_at(self.data, path)
-        if present and old == value:
+        if present and type(old) is type(value) and old == value:
             return
         if tuple(path) in self.conflicts:
             raise SetupError(f'User-modified owned setting: {self.path}: {".".join(path)}. Reconcile it before updating; uninstall preserves the user value.')
@@ -576,17 +576,21 @@ class ConfigEdit:
                 continue
             if op['path'] == ['instructions'] and self.release_instruction(op, current):
                 continue
-            if present and current == op['after']:
+            if present and type(current) is type(op['after']) and current == op['after']:
                 set_at(self.data, op['path'], op['before_exists'], op['before'])
             else:
                 warn(f'Preserving user-modified setting {self.path}: {".".join(op["path"])}')
                 self.conflicts.add(tuple(op['path']))
 
     def result(self):
+        # Compare types as well as values (True == 1 in Python). Only JSON
+        # permission order is significant. A user-cleared file stays in place.
+        def comparable(data):
+            return json.dumps(data, sort_keys=self.format == 'toml', default=toml_value)
+        if comparable(self.data) == comparable(self.initial):
+            return self.original
         if self.created and not self.data:
             return None
-        if self.data == self.initial and (self.format == 'toml' or json_bytes(self.data) == json_bytes(self.initial)):
-            return self.original
         return dump_toml(self.data) if self.format == 'toml' else json_bytes(self.data)
 
 
@@ -1081,17 +1085,21 @@ def cleanup_old_instructions(layout, harnesses, plan, instruction_edit, migrate_
     for path in paths:
         if path.is_file():
             edit = instruction_edit(path)
-            newline = b'\r\n' if b'\r\n' in edit.data else b'\n'
-            edit.data = re.sub(OLD_BLOCK_RE.pattern.encode(), newline, edit.data, flags=re.S)
+            body = edit.data.removeprefix(b'\xef\xbb\xbf')
+            edit.data = edit.data[:len(edit.data) - len(body)] + OLD_BLOCK_RE.sub('', body.decode()).encode()
     if migrate_legacy and 'opencode' in harnesses:
-        pattern = re.compile(rb'^# superpowers-lite:env:begin\r?\n.*?^# superpowers-lite:env:end(?:\r?\n|$)', re.M | re.S)
+        pattern = re.compile(rb'^# superpowers-lite:env:begin\r?\nexport ' + ENV_VAR.encode() +
+                             rb'=1\r?\n# superpowers-lite:env:end(?:\r?\n|\Z)', re.M)
         for name in ('.profile', '.bashrc', '.zshenv', '.zshrc'):
             path = layout.home / name
             if path.is_file():
                 before = fingerprint(path.resolve())
                 old = path.read_bytes()
                 body = old.removeprefix(b'\xef\xbb\xbf')
-                new = old[:len(old) - len(body)] + pattern.sub(b'', body)
+                cleaned = pattern.sub(b'', body)
+                if re.search(rb'^# superpowers-lite:env:(?:begin|end)\b', cleaned, re.M):
+                    raise SetupError(f'Edited or incomplete environment block in {path}. Review it before migrating.')
+                new = old[:len(old) - len(body)] + cleaned
                 if new != old:
                     plan.add(path.resolve(), new, 'remove owned environment block', expected=before)
         fish = layout.home / '.config' / 'fish' / 'conf.d' / 'superpowers-lite.fish'
