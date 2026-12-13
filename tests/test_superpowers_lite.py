@@ -1226,6 +1226,31 @@ class RefUpdateTests(unittest.TestCase):
         put(self.candidate / 'skills/brainstorming/reviewer.md', 'Review {{DIFFERENT_TASK}} carefully.\n')
         self.assert_rejected('Template/runtime substitutions changed')
 
+    def test_bracketed_prompt_fields_are_checked_outside_code_blocks(self):
+        path = 'skills/brainstorming/reviewer.md'
+        put(self.previous / path, 'Read [BRIEF_FILE]. Write [REPORT_FILE].\n')
+        put(self.candidate / path, 'Read [TASK_FILE]. Write [REPORT_FILE].\n')
+        self.assert_rejected('Template/runtime substitutions changed')
+
+    def test_repeated_prompt_field_cannot_disappear(self):
+        path = 'skills/brainstorming/reviewer.md'
+        put(self.previous / path, 'Read [BRIEF_FILE]. Cite [BRIEF_FILE].\n')
+        put(self.candidate / path, 'Read [BRIEF_FILE].\n')
+        self.assert_rejected('Template/runtime substitutions changed')
+
+    def test_indented_bash_fence_inside_reviewer_prompt(self):
+        # Superpowers 7.1 embeds an indented Bash example in a fenced prompt.
+        path = 'skills/brainstorming/reviewer.md'
+        prompt = '```\nReviewer:\n    ```bash\n    git diff [BASE_SHA]..[HEAD_SHA]\n    ```\n    Check the plan.\n```\n'
+        put(self.previous / path, prompt)
+        put(self.candidate / path, 'Read the [FAQ](#faq).\n' + prompt)
+        with patch.object(lite, 'validate_ref_installations'):
+            self.update(dry_run=True)
+        put(self.candidate / path, prompt.replace('git diff', 'git log'))
+        self.assert_rejected('Executable/example code blocks changed')
+        put(self.candidate / path, prompt.removesuffix('```\n'))
+        self.assert_rejected('Unclosed Markdown code fence')
+
     def test_failed_installation_validation_preserves_pin(self):
         with patch.object(lite, 'validate_ref_installations', side_effect=lite.SetupError('fixture incompatibility')):
             self.assert_rejected('fixture incompatibility')
