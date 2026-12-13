@@ -769,11 +769,81 @@ class InstallerTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, 'process gone'):
                 plan.apply()
         committed = self.layout.manifest.read_bytes()
-        self.assertTrue((self.layout.store / 'install.lock').exists())
+        lock = self.layout.store / 'install.lock'
+        tx = self.layout.store / 'transactions' / json.loads(lock.read_text())['transaction']
+        # A cross-volume archive can leave a complete copy on both sides.
+        journal = json.loads((tx / 'journal.json').read_text())
+        i, backup = next((i, Path(item['backup'])) for i, item in enumerate(journal['items'])
+                         if item['path'] == str(self.layout.manifest))
+        archived = tx / 'backups' / str(i)
+        archived.parent.mkdir()
+        shutil.copy2(backup, archived)
         self.run_cli('--recover')
+        self.assertEqual(lite.fingerprint(archived), journal['items'][i]['before'])
         self.assertEqual(committed, self.layout.manifest.read_bytes())
         self.assertFalse((self.layout.store / 'install.lock').exists())
         self.assertFalse(list(self.home.rglob('.superpowers-lite-old-*')))
+
+    def test_committed_recovery_checks_pending_and_archived_backups(self):
+        path = self.layout.codex / 'AGENTS.md'
+        put(path, 'original')
+        plan = lite.Plan(self.layout.store)
+        plan.add(path, b'replacement')
+        with patch.object(lite, 'archive_backups', side_effect=OSError('process gone')):
+            with self.assertRaisesRegex(OSError, 'process gone'):
+                plan.apply()
+        lock = self.layout.store / 'install.lock'
+        tx = self.layout.store / 'transactions' / json.loads(lock.read_text())['transaction']
+        backup, = path.parent.glob('.superpowers-lite-old-*')
+        archived = tx / 'backups' / '0'
+        backup.unlink()
+        with self.assertRaisesRegex(lite.SetupError, 'Missing backup'):
+            self.run_cli('--recover')
+        put(backup, 'edited')
+        with self.assertRaisesRegex(lite.SetupError, 'Backup changed'):
+            self.run_cli('--recover')
+        put(backup, 'original')
+        put(archived, 'unrelated')
+        with self.assertRaisesRegex(lite.SetupError, 'archive'):
+            self.run_cli('--recover')
+        self.assertEqual(archived.read_bytes(), b'unrelated')
+        self.assertEqual(backup.read_bytes(), b'original')
+        backup.unlink()
+        with self.assertRaisesRegex(lite.SetupError, 'archive'):
+            self.run_cli('--recover')
+        self.assertTrue(lock.exists())
+        put(archived, 'original')
+        self.run_cli('--recover')
+        self.assertFalse(lock.exists())
+        self.assertEqual(path.read_bytes(), b'replacement')
+
+    def test_committed_recovery_verifies_archived_link_target(self):
+        link = self.home / 'old-link'
+        self.home.mkdir()
+        try:
+            link.symlink_to('relative-target')
+        except OSError:
+            self.skipTest('File symlink privilege unavailable')
+        plan = lite.Plan(self.layout.store)
+        plan.add(link, None)
+        archive = lite.archive_backups
+
+        def interrupted(tx, journal):
+            archive(tx, journal)
+            raise OSError('process gone')
+
+        with patch.object(lite, 'archive_backups', side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, 'process gone'):
+                plan.apply()
+        record, = self.layout.store.rglob('0.link.json')
+        original = record.read_bytes()
+        record.write_bytes(original.replace(b'relative-target', b'other-target'))
+        with self.assertRaisesRegex(lite.SetupError, 'archive'):
+            self.run_cli('--recover')
+        record.write_bytes(original)
+        self.run_cli('--recover')
+        self.assertFalse(lite.exists(link))
+        self.assertFalse((self.layout.store / 'install.lock').exists())
 
     def test_recovery_cannot_report_success_with_a_missing_original(self):
         path = self.layout.codex / 'AGENTS.md'

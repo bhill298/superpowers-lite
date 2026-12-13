@@ -711,6 +711,12 @@ class InstallLock:
                     directory.rmdir()
 
 
+def save_journal(tx, journal):
+    tmp = tx / 'journal.tmp'
+    tmp.write_bytes(json_bytes(journal))
+    os.replace(tmp, tx / 'journal.json')
+
+
 class Plan:
     def __init__(self, store):
         self.store = store
@@ -748,14 +754,10 @@ class Plan:
         tx = self.store / 'transactions' / ident
         tx.mkdir(parents=True, mode=0o700)
         journal = {'schema': SCHEMA, 'status': 'preparing', 'items': [], 'created_dirs': []}
-        def save():
-            tmp = tx / 'journal.tmp'
-            tmp.write_bytes(json_bytes(journal))
-            os.replace(tmp, tx / 'journal.json')
         # No destination can change before this initial journal is published.
         # Never rewrite the lock: even a crash during journal initialization
         # leaves an unambiguous transaction identifier for recovery.
-        save()
+        save_journal(tx, journal)
         lock.pending = True
         try:
             for path, change in self.changes.items():
@@ -771,7 +773,7 @@ class Plan:
                         'stage': str(path.parent / f'.superpowers-lite-new-{ident}-{index}'),
                         'before': change['before'], 'after': None, 'new': change['content'] is not None, 'started': False}
                 journal['items'].append(item)
-                save()
+                save_journal(tx, journal)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 stage, content = Path(item['stage']), change['content']
                 if isinstance(content, Path):
@@ -781,13 +783,13 @@ class Plan:
                     stage.chmod(stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600)
                 item['after'] = fingerprint(stage)
             journal['status'] = 'applying'
-            save()
+            save_journal(tx, journal)
             for count, item in enumerate(journal['items'], 1):
                 path = Path(item['path'])
                 if fingerprint(path) != item['before']:
                     raise SetupError(f'Changed during staging: {path}')
                 item['started'] = True
-                save()
+                save_journal(tx, journal)
                 if exists(path):
                     os.replace(path, item['backup'])
                 if item['new']:
@@ -795,11 +797,11 @@ class Plan:
                 if fail_after is not None and count == fail_after:
                     raise OSError('Injected transaction failure')
             journal['status'] = 'committed'
-            save()
+            save_journal(tx, journal)
         except BaseException:
             rollback(journal)
             journal['status'] = 'rolled-back'
-            save()
+            save_journal(tx, journal)
             raise
         finally:
             if journal['status'] == 'rolled-back':
@@ -835,17 +837,48 @@ def rollback(journal):
             Path(directory).rmdir()
 
 
+def verify_archived_backup(dest, link, item):
+    if exists(link):
+        if exists(dest) or linked(link) or not link.is_file():
+            raise SetupError(f'Unexpected backup archive: {link}')
+        record = load_json(read(link))
+        if (not isinstance(record, dict) or record.get('path') != item['path']
+                or not isinstance(record.get('target'), str)):
+            raise SetupError(f'Invalid link archive: {link}')
+        # Same framing as fingerprint() for a top-level symlink.
+        archived = hashlib.sha256(b'\0L' + record['target'].encode('utf-8')).hexdigest()
+        dest = link
+    else:
+        archived = fingerprint(dest)
+    if archived != item['before']:
+        raise SetupError(f'Backup archive changed: {dest}')
+
+
 def archive_backups(tx, journal):
     for i, item in enumerate(journal['items']):
+        if item['before'] is None:
+            continue
         backup = Path(item['backup'])
-        if exists(backup):
-            dest = tx / 'backups' / str(i)
-            dest.parent.mkdir(exist_ok=True)
-            if linked(backup):
-                dest.with_suffix('.link.json').write_bytes(json_bytes({'target': os.readlink(backup), 'path': item['path']}))
+        dest = tx / 'backups' / str(i)
+        link = dest.with_suffix('.link.json')
+        pending = fingerprint(backup)
+        if pending is not None and pending != item['before']:
+            raise SetupError(f'Backup changed before archiving: {backup}')
+        # Recovery may resume after a move or between copying and unlinking.
+        # Never overwrite a different archive or mistake a lost copy for a move.
+        if exists(dest) or exists(link):
+            verify_archived_backup(dest, link, item)
+            if pending is not None:
                 remove(backup)
-            else:
-                shutil.move(str(backup), dest)
+            continue
+        if pending is None:
+            raise SetupError(f'Missing backup for {item["path"]}. Restore {backup} before retrying recovery.')
+        dest.parent.mkdir(exist_ok=True)
+        if linked(backup):
+            link.write_bytes(json_bytes({'target': os.readlink(backup), 'path': item['path']}))
+            remove(backup)
+        else:
+            shutil.move(str(backup), dest)
 
 
 def recover(store):
@@ -892,7 +925,7 @@ def recover(store):
     elif journal['status'] != 'rolled-back':
         rollback(journal)
         journal['status'] = 'rolled-back'
-        (tx / 'journal.json').write_bytes(json_bytes(journal))
+        save_journal(tx, journal)
     lock.unlink()
     print(f'Recovered transaction {ident}.')
 
