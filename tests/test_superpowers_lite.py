@@ -208,6 +208,21 @@ class InstallerTests(unittest.TestCase):
         self.run_cli('--uninstall', '--only', 'opencode')
         self.assertEqual(json.loads(cfg.read_text())['permission'], 'ask')
 
+    def test_jsonc_rewrite_cannot_change_numbers_or_write_infinity(self):
+        cfg = self.layout.opencode / 'opencode.jsonc'
+        for number in ('1e999', '-1e-999', '0.1234567890123456789', 'NaN', 'Infinity'):
+            with self.subTest(number=number):
+                put(cfg, '{"options": {"value": ' + number + '}, // keep\n}')
+                before = self.snapshot(self.home)
+                # V2 needs no config rewrite for this installation.
+                self.run_cli('--only', 'opencode', '--opencode-version', '2', '--dry-run')
+                with self.assertRaisesRegex(lite.SetupError, 'JSON number'):
+                    self.run_cli('--only', 'opencode')
+                self.assertEqual(self.snapshot(self.home), before)
+        put(cfg, '{"options": {"value": 1.250e-1}}')
+        self.run_cli('--only', 'opencode')
+        self.assertEqual(json.loads(cfg.read_text())['options'], {'value': 0.125})
+
     def test_nested_skill_permission_shorthand_preserved(self):
         cfg = self.layout.config('opencode')
         put(cfg, '{"permission":{"skill":"ask","bash":"deny"}}')
