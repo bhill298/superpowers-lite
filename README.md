@@ -168,9 +168,13 @@ python superpowers-lite.py --only codex,opencode,claude,pi,antigravity --migrate
 
 Include every affected harness because the original layout was shared. Migration recognizes legacy ownership markers, removes verified shared entries and Claude links/copies, replaces old `ask` rules for those entries, and removes Lite's old marked prompt/shell blocks. The new scoped workflow reminder is installed independently unless disabled. Previous files remain in transaction backups. It refuses unrelated or unrecognized entries.
 
-Known full Superpowers plugins, hooks, discoverable full-library aliases, and unmarked bootstrap instructions block installation. Disable/remove those through their original harness or installation mechanism first; Lite does not silently uninstall another plugin. Audit checks known global/custom config locations and project ancestors of the current directory. It checks the standard skill roots for both `superpowers` and `using-superpowers`, including OpenCode's singular `skill` directory. It cannot certify all repositories, organization-managed policy, arbitrary launcher instructions, or custom plugin behavior.
+Known full Superpowers plugins, hooks, discoverable full-library aliases and unmarked bootstrap instructions block installation. Disable them through their original harness or installer first. Lite checks global and custom config locations, the current directory and its ancestors. For Codex, this includes [project hooks](https://learn.chatgpt.com/docs/hooks) in both `.codex/hooks.json` and `.codex/config.toml`. It checks standard skill roots for both `superpowers` and `using-superpowers`, including OpenCode's singular `skill` directory. The audit can't cover other repositories, organization-managed policy, arbitrary launcher instructions or custom plugin behavior.
 
-Lite checks nested skill directories for Codex, OpenCode and Pi. Codex can discover a skill even inside another skill's directory. Lite checks ordinary `name` fields in skill frontmatter for Codex, Antigravity, OpenCode v1 and Pi. OpenCode v2 uses the directory or standalone Markdown filename as the skill ID. Setting `OPENCODE_CONFIG_DIR` leaves the default OpenCode skill directories in the search path, so Lite checks both locations.
+Lite checks nested skill directories for Codex, OpenCode and Pi. Codex and OpenCode v1 can find skills inside another skill's directory. OpenCode v2 and Pi stop at the first `SKILL.md` in each branch of the tree. If you have a `SKILL.md` directly in either harness's global `skills` directory, move it into its own subdirectory so the harness can find the Lite entries.
+
+Lite checks ordinary `name` fields in skill frontmatter for Codex, Antigravity, OpenCode v1 and Pi. OpenCode v2 uses the directory or standalone Markdown filename as the skill ID. Setting `OPENCODE_CONFIG_DIR` leaves the default OpenCode skill directories in the search path, so Lite checks both locations.
+
+In OpenCode v1, a [custom command](https://opencode.ai/v1/docs/commands/) takes precedence over a skill with the same name. Lite checks the `command` setting in OpenCode config files and Markdown files under `command/` and `commands/`. If a name conflicts, rename the command or pass a different `--name-prefix` to Lite. OpenCode v2 uses separate names for commands and skill mentions.
 
 An audit without an OpenCode version checks both naming conventions and assumes current Claude fallback behavior. Pass the full `--opencode-version` if you're checking an older release. Use `--dry-run` to check your selected command names for conflicts before installing.
 
@@ -219,19 +223,19 @@ The transaction journal maps original paths to backups under `~/.local/share/sup
 
 ## Verification performed
 
-### Lite 2.3.3 with Superpowers 7.1.0
+### Lite 2.3.4 with Superpowers 7.1.0
 
-On December 12, 2026, the upgrade test started with Lite 2.2.2 and Superpowers 6.4.1 in temporary homes on Windows and Ubuntu. It updated to Lite 2.3.2, then installed all 13 entries for each of the five harnesses with 2.3.3. With both OpenCode adapters, the dry run left the home unchanged and repeating the install made no changes. Uninstall with `--prune` removed all 65 entries and unused bundles, restored the original Codex settings and preserved the existing Claude instructions.
+On December 12, 2026, the upgrade test started with Lite 2.2.2 and Superpowers 6.4.1 in temporary homes on Windows and Ubuntu. It updated to Lite 2.3.3, then installed all 13 entries for each of the five harnesses with 2.3.4. With both OpenCode adapters, the dry run left the home unchanged and repeating the install made no changes. Uninstall with `--prune` removed all 65 entries and unused bundles, restored the original Codex settings and preserved the existing Claude instructions.
 
 | Check | Result |
 |---|---|
-| Ubuntu under WSL, Python 3.14.4 | All 160 tests passed. |
-| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 154 tests. Windows skipped five symlink checks and one POSIX permissions check. All six passed on Ubuntu. |
+| Ubuntu under WSL, Python 3.14.4 | All 166 tests passed. |
+| Windows, Python 3.11.9, 3.12.10 and 3.13.3 | Each run passed 160 tests. Windows skipped five symlink checks and one POSIX permissions check. All six passed on Ubuntu. |
 | Windows Git Bash and Ubuntu Bash | The pinned download installed successfully. The helpers separated same-name plans, extracted a single task, wrote a review diff and returned a failing test's exit code without changing the ledger. |
 | Windows, Node 24.16.0 and Graphviz 16.1.2 | The visual companion served a test screen with the upstream version. The graph renderer produced individual and combined SVGs. |
 | Codex 0.177.3 and Claude Code 2.1.341 | Ordinary prompts omitted the manual entries. Explicit invocation loaded the brainstorming entry. Codex read the override file and accepted all seven subagent effort settings in separate prompt checks. |
 | OpenCode 1.18.30 and 1.19.6 on Windows | Three stable entries. The brainstorming command expanded without advertising the skill to the model. The prompt included the global reminder and existing Claude rules. |
-| OpenCode 2.0.4, 2.0.16, 2.3.1 and 2.5.1 on Windows, 2.5.1 on Ubuntu | Version detection, stable discovery, manual-only metadata and explicit activation passed. On 2.3.1 and 2.5.1, the prompt also included the global reminder and existing Claude rules. |
+| OpenCode 2.0.4, 2.0.16, 2.3.1 and 2.5.1 on Windows, 2.5.1 on Ubuntu | The installer printed the right `@` mentions for all three skills. Direct activation and a prompt with the terminal's structured skill mention both loaded the brainstorming entry. On 2.3.1 and 2.5.1, an ordinary prompt included the global reminder and existing Claude rules without advertising the skill. |
 | Pi 0.79.9 and 1.10.0 | Manual expansion worked with command discovery disabled, with and without a test delegation extension. Pi loaded the reminder from `CLAUDE.md` on 0.79.9 and `AGENTS.override.md` on 1.10.0. Uninstall preserved existing rules and settings. |
 | Antigravity CLI 1.5.12 | All 13 commands expanded. The CLI read each private skill and the platform notes in full. Reinstall and uninstall passed. |
 
