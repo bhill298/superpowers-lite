@@ -412,6 +412,42 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable'):
             self.run_cli('--only', 'opencode')
 
+    def test_codex_finds_aliases_even_below_another_skill(self):
+        root = self.layout.codex / 'skills/team'
+        put(root / 'SKILL.md', '---\nname: team\ndescription: Parent\n---\nBody\n')
+        nested = root / 'other/SKILL.md'
+        put(nested, '---\nname: "superpowers-writing-plans"\ndescription: User skill\n---\nBody\n')
+        before = self.snapshot(self.home)
+        with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable skill'):
+            self.run_cli('--only', 'codex')
+        self.assertEqual(self.snapshot(self.home), before)
+        nested.unlink()
+        put(root / 'notes.md', '---\nname: using-superpowers\n---\nExample\n')
+        self.assertEqual(self.run_cli('--only', 'codex', '--audit'), 0)
+
+    def test_codex_and_antigravity_check_declared_skill_names(self):
+        for harness in ('codex', 'antigravity'):
+            with self.subTest(harness=harness):
+                path = self.home / '.agents/skills/alias/SKILL.md'
+                put(path, "---\nname: 'using-superpowers'\ndescription: Bootstrap\n---\nBody\n")
+                self.assertEqual(self.run_cli('--only', harness, '--audit'), 1)
+                put(path, '---\nname: superpowers-brainstorming\ndescription: Duplicate\n---\nBody\n')
+                with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable skill'):
+                    self.run_cli('--only', harness)
+                self.assertFalse(self.layout.manifest.exists())
+
+    def test_custom_opencode_directory_still_checks_xdg_skills(self):
+        config = self.home / 'xdg'
+        custom = self.home / 'extra'
+        path = config / 'opencode/skills/team/using-superpowers/SKILL.md'
+        put(path, '---\nname: using-superpowers\n---\nBootstrap\n')
+        with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(config), 'OPENCODE_CONFIG_DIR': str(custom)}), \
+                patch.object(Path, 'home', return_value=self.home), patch.object(Path, 'cwd', return_value=self.home):
+            layout = lite.Layout()
+            self.assertEqual(layout.opencode, custom)
+            self.assertTrue(lite.plugin_conflicts(layout, {'opencode'}))
+            self.assertEqual(lite.plugin_conflicts(lite.Layout(self.home), {'opencode'}), [])
+
     def test_opencode_nested_skills_cannot_shadow_manual_entries(self):
         name = 'superpowers-brainstorming'
         for major, directory, declared in [('1', 'other', name), ('2', name, 'Other')]:
