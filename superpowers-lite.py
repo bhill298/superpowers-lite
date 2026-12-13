@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import copy
 import datetime as dt
+from decimal import Decimal, InvalidOperation
 import hashlib
 import io
 import json
@@ -71,7 +72,7 @@ def read(path):
 
 
 def json_bytes(value):
-    return (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8')
 
 
 def linked(path):
@@ -184,9 +185,10 @@ def unique_object(pairs):
     return result
 
 
-def load_json(text):
+def load_json(text, *, parse_float=float):
     try:
-        return json.loads(strip_jsonc(text), object_pairs_hook=unique_object)
+        return json.loads(strip_jsonc(text), object_pairs_hook=unique_object,
+                          parse_float=parse_float, parse_constant=parse_float)
     except ValueError as exc:
         raise SetupError(f'Invalid JSON/JSONC: {exc}') from exc
 
@@ -507,8 +509,19 @@ class ConfigEdit:
             raise SetupError(f'Configuration changed while reading: {self.path}')
         self.created = self.original is None
         text = self.original.decode('utf-8-sig') if self.original else ''
+        self.lossy_number = False
+
+        def config_number(raw):
+            value = float(raw)
+            try:
+                if not math.isfinite(value) or Decimal(raw) != Decimal(str(value)):
+                    self.lossy_number = True
+            except InvalidOperation:
+                self.lossy_number = True
+            return value
+
         try:
-            self.data = tomllib.loads(text) if self.format == 'toml' else load_json(text or '{}')
+            self.data = tomllib.loads(text) if self.format == 'toml' else load_json(text or '{}', parse_float=config_number)
         except (ValueError, UnicodeError) as exc:
             raise SetupError(f'{path}: {exc}') from exc
         if not isinstance(self.data, dict):
@@ -604,6 +617,8 @@ class ConfigEdit:
             return json.dumps(data, sort_keys=self.format == 'toml', default=toml_value)
         if comparable(self.data) == comparable(self.initial):
             return self.original
+        if self.lossy_number:
+            raise SetupError(f'{self.path}: cannot preserve a JSON number exactly. Review its range and precision before updating.')
         if self.created and not self.data:
             return None
         return dump_toml(self.data) if self.format == 'toml' else json_bytes(self.data)
