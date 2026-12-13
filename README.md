@@ -1,4 +1,4 @@
-# Superpowers Lite 2.3.3
+# Superpowers Lite 2.3.4
 
 Superpowers Lite installs manual commands for Codex, OpenCode, Claude Code, Pi and Antigravity CLI. You start a workflow by name. The agent can then load the other Superpowers skills that workflow calls for. Lite adds a short reminder to your global instructions by default. It doesn't install a startup hook.
 
@@ -15,15 +15,18 @@ Omitting `--only` selects harnesses found on PATH or with an existing configurat
 
 Lite runs `opencode --version` in a temporary profile so version detection leaves your OpenCode profile untouched. It supports v1 starting at 1.18.30 and v2 starting at 2.0.4. If detection is unavailable, use `--opencode-version 1` or `--opencode-version 2` for the current behavior of that major version. For older v2 installs, give the full version (for example, `--opencode-version 2.0.16`) so Lite knows whether to preserve Claude's instruction fallback.
 
-Restart affected harness sessions after installation. The default entry points are:
+Restart affected harness sessions after installation. Use one of these entries followed by your task.
 
-| Workflow | Codex | Claude / OpenCode / Antigravity | Pi |
+| Harness | Brainstorming | Writing plans | Subagent development |
 |---|---|---|---|
-| Brainstorming | `$superpowers-brainstorming` | `/superpowers-brainstorming` | `/skill:superpowers-brainstorming` |
-| Writing plans | `$superpowers-writing-plans` | `/superpowers-writing-plans` | `/skill:superpowers-writing-plans` |
-| Subagent development | `$superpowers-subagent-driven-development` | `/superpowers-subagent-driven-development` | `/skill:superpowers-subagent-driven-development` |
+| Codex | `$superpowers-brainstorming` | `$superpowers-writing-plans` | `$superpowers-subagent-driven-development` |
+| Claude Code, OpenCode v1, Antigravity | `/superpowers-brainstorming` | `/superpowers-writing-plans` | `/superpowers-subagent-driven-development` |
+| OpenCode v2 | `@superpowers-brainstorming` | `@superpowers-writing-plans` | `@superpowers-subagent-driven-development` |
+| Pi | `/skill:superpowers-brainstorming` | `/skill:superpowers-writing-plans` | `/skill:superpowers-subagent-driven-development` |
 
-Supply your task after the invocation. After entering a workflow, required dependency skills are read from the private library without asking you to manually invoke each one. The generated entry scopes that authorization to the requested workflow.
+In [OpenCode v2](https://opencode.ai/docs/skills), type `@` and select the skill from the suggestions, or choose it from `/skills`. Earlier versions of Lite printed a slash command for v2. If you already installed the skills, you can use the correct mention without reinstalling.
+
+Each entry tells the agent to read any required skills from the private library. Your invocation authorizes those reads for the requested workflow only.
 
 To choose different public entry points:
 
@@ -147,7 +150,7 @@ Pi also discovers shared `.agents/skills`, project `.pi/skills`, and configured/
 
 ## Antigravity CLI paths
 
-Use `python superpowers-lite.py --only antigravity`; CLI detection looks for `agy`. Lite installs into the shared `~/.gemini/config` profile. Antigravity's other surfaces can also discover skills there; this is not an isolated CLI-only profile. The generated entries use the same slash-command names as Claude/OpenCode.
+Use `python superpowers-lite.py --only antigravity`. CLI detection looks for `agy`. Lite installs into the shared `~/.gemini/config` profile, so other Antigravity surfaces can also discover the skills. The entries use the same slash commands as Claude Code and OpenCode v1.
 
 Lite ignores `ANTIGRAVITY_CONFIG_DIR` because `agy` doesn't honor that variable. If it's set, Lite prints a notice during a normal Antigravity installation or uninstall. Use `--home <temporary-directory>` for isolated installer tests.
 

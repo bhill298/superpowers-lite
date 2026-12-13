@@ -47,13 +47,14 @@ def main():
         layout = lite.Layout(home)
         layout.claude.mkdir(parents=True)
         (layout.claude / 'CLAUDE.md').write_text('FIXTURE_EXISTING_CLAUDE_RULE\n')
-        with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()):
+        with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()) as output:
             version_tuple = lite.opencode_version(None)
             if version_tuple[0] != 2:
                 raise SystemExit(f'Expected OpenCode v2 at {binary}.')
             lite.main(['--home', str(home), '--source', str(BASE / '.superpowers-review' / 'upstream'),
                        '--only', 'opencode'])
         assert lite.load_manifest(layout)['harnesses']['opencode']['opencode_major'] == 2
+        invocations = next(line.split()[1:] for line in output.getvalue().splitlines() if line.startswith('opencode: '))
         version = subprocess.run([str(binary), '--version'], cwd=project, env=env,
                                  capture_output=True, text=True, check=True).stdout.strip()
         with socket.socket() as sock:
@@ -84,7 +85,7 @@ def main():
                 if time.monotonic() > deadline:
                     raise AssertionError('V2 skills did not become available')
                 time.sleep(0.2)
-            result = check(api, home, version)
+            result = check(api, home, version, invocations)
         finally:
             try:
                 (BASE / '.superpowers-review' / f'v2-{platform}-native-files.log').write_text(
@@ -138,22 +139,32 @@ def check_instructions(binary, env, project, layout):
     assert all('superpowers-brainstorming' not in raw for raw in requests), 'Manual skill advertised'
 
 
-def check(api, home, version):
+def check(api, home, version, invocations):
     project = home.parent / 'project'
     runs = [api('GET', '/api/skill')['data'] for _ in range(3)]
     entries = [e for e in runs[0] if e['name'].startswith('superpowers-')]
     assert len(entries) == 3, entries
     assert all(e.get('autoinvoke') is False for e in entries), entries
     canonical = sorted((e['id'], e['path']) for e in entries)
+    assert sorted(invocations) == ['@' + ident for ident, _ in canonical], invocations
     assert all(sorted((e['id'], e['path']) for e in run if e['name'].startswith('superpowers-')) == canonical for run in runs)
     entry = next(e for e in entries if e['name'] == 'superpowers-brainstorming')
     session = api('POST', '/api/session', {'location': {'directory': str(project)}})['data']
     api('POST', f'/api/experimental/session/{session["id"]}/skill', {'id': entry['id'], 'resume': False})
     messages = api('GET', f'/api/session/{session["id"]}/message')
     assert 'The user explicitly started' in json.dumps(messages), messages
+    # The terminal UI attaches a structured mention when the user selects
+    # a skill from @ completion. Check it separately from direct activation.
+    mention = '@' + entry['id']
+    session = api('POST', '/api/session', {'location': {'directory': str(project)}})['data']
+    queued = api('POST', f'/api/session/{session["id"]}/prompt', {
+        'text': mention + ' design a widget', 'resume': False,
+        'skills': [{'id': entry['id'], 'mention': {'start': 0, 'end': len(mention), 'text': mention}}],
+    })
+    assert 'The user explicitly started `brainstorming`' in json.dumps(queued), str(queued)[:500]
     return {'version': version, 'entries': canonical, 'autoinvoke_false': True,
             'stable_across_three_loads': True, 'explicit_activation_expands_entry': True,
-            'model_inference': False}
+            'skill_mention_expands_entry': True, 'model_inference': False}
 
 
 if __name__ == '__main__':

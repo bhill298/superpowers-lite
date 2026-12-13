@@ -31,7 +31,7 @@ if sys.version_info < (3, 11):
     raise SystemExit('Python 3.11 or newer is required for validated TOML configuration.')
 import tomllib
 
-VERSION = '2.3.3'
+VERSION = '2.3.4'
 SCHEMA = 3
 REPO = 'obra/superpowers'
 DEFAULT_REF = '522986dabe61efd8bee711a6ffe30df679cf6195'
@@ -1740,8 +1740,13 @@ def main(argv=None):
             plan.apply(lock=lock)
         if not args.uninstall:
             for harness in sorted(selected):
+                record = state['harnesses'][harness]
                 prefix = {'codex': '$', 'pi': '/skill:'}.get(harness, '/')
-                print(harness + ': ' + '  '.join(prefix + n for n in state['harnesses'][harness]['entries']))
+                if harness == 'opencode' and record['opencode_major'] == 2:
+                    prefix = '@'
+                print(harness + ': ' + '  '.join(prefix + n for n in record['entries']))
+                if prefix == '@':
+                    print('In OpenCode v2, select the skill from the @ suggestions or the /skills menu.')
         print('Restart affected harness sessions. Managed workflow reminders apply only after explicit invocation; no bootstrap hooks are installed.')
     return 0
 
