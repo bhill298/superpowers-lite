@@ -985,6 +985,13 @@ class RefUpdateTests(unittest.TestCase):
         put(self.candidate / 'package.json', '{"type":"commonjs"}')
         self.assert_rejected('Changed helper or non-prose asset requires review: package.json')
 
+    def test_visual_companion_cannot_lose_its_version_on_update(self):
+        put(self.previous / 'package.json', '{"type":"module","version":"7.1.0"}')
+        for package in ({'type': 'module'}, {'type': 'module', 'version': ''}):
+            with self.subTest(package=package):
+                put(self.candidate / 'package.json', json.dumps(package))
+                self.assert_rejected('package.json')
+
     def test_new_helper_requires_review(self):
         put(self.candidate / 'skills/brainstorming/scripts/new-helper', '#!/bin/sh\necho new\n')
         self.assert_rejected('Added helper')
