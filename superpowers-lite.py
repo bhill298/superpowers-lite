@@ -1488,8 +1488,10 @@ def compatibility_issues(previous, candidate):
         if name == 'package.json' and earlier:
             # Only a version bump in the generated Node metadata is benign.
             before, after = load_json(read(earlier)), load_json(read(path))
-            before.pop('version', None)
-            after.pop('version', None)
+            old_version = before.pop('version', '')
+            new_version = after.pop('version', '')
+            if old_version and not new_version.strip():
+                issues.append('Missing visual companion version in package.json')
             if before == after:
                 continue
         if path.suffix != '.md':
