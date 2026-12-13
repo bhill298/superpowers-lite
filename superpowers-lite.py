@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install Superpowers workflows you can start by name in your coding agent."""
+"""Install Superpowers skills for manual invocation in one or more agentic harnesses."""
 from __future__ import annotations
 import argparse
 import contextlib
@@ -1051,9 +1051,9 @@ def prepare(args, layout, temp):
         bundles = layout.store / 'bundles'
         for key in {installed[h]['bundle'] for h in selected if h in installed} | {digest}:
             if fingerprint(bundles / key) not in (None, key):
-                raise SetupError(f'Private library was modified: {bundles / key}')
+                raise SetupError(f'Skill bundle was modified: {bundles / key}')
         destination = bundles / digest
-        plan.add(destination, bundle, 'private upstream library', expected=digest if exists(destination) else None)
+        plan.add(destination, bundle, 'upstream skill bundle', expected=digest if exists(destination) else None)
 
     for harness in sorted(selected):
         prior = installed.pop(harness, {})
@@ -1078,7 +1078,7 @@ def prepare(args, layout, temp):
                 if re.fullmatch('[a-f0-9]{64}', p.name) and p.name not in used:
                     if linked(p) or fingerprint(p) != p.name:
                         raise SetupError(f'Refusing to prune modified/unowned bundle: {p}')
-                    plan.add(p, None, 'prune unreferenced private library', expected=p.name)
+                    plan.add(p, None, 'prune unused skill bundle', expected=p.name)
     return plan, state, selected
 
 
@@ -1094,7 +1094,7 @@ def inspect_installation(layout, only):
         bundle = layout.store / 'bundles' / key
         if key not in checked:
             if fingerprint(bundle) != key:
-                raise SetupError(f'Missing or modified library: {bundle}')
+                raise SetupError(f'Missing or modified skill bundle: {bundle}')
             check_library(bundle)
             checked.add(key)
         notes = bundle / 'tools' / (harness + '.md')
@@ -1228,23 +1228,23 @@ def parser():
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument('--version', action='version', version=f'Superpowers Lite {VERSION}')
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument('--update', action='store_true', help='update installed harnesses to the latest upstream release')
+    mode.add_argument('--update', action='store_true', help='update installed skills to the latest Superpowers release')
     mode.add_argument('--smoke-test', nargs='?', const='default', metavar='TARGET',
                       help='check installed files (default), latest, pinned or a Git ref')
     mode.add_argument('--update-pin', nargs='?', const='latest', metavar='TARGET',
                       help='change the default for future installs to latest (default), installed or a Git revision')
-    mode.add_argument('--uninstall', action='store_true', help='remove Lite from all installed agents unless --only is given')
+    mode.add_argument('--uninstall', action='store_true', help='remove Lite from all harnesses unless --only is given')
     mode.add_argument('--recover', action='store_true', help='recover an interrupted transaction')
     mode.add_argument('--audit', action='store_true', help='check for existing Superpowers plugins and startup instructions')
     source = ap.add_mutually_exclusive_group()
     source.add_argument('--source', help='use a local upstream checkout')
     source.add_argument('--ref', help=f'commit, tag, branch, latest or pinned (default install: {DEFAULT_REF})')
     ap.add_argument('--only', help='comma-separated harnesses: ' + ','.join(HARNESSES))
-    ap.add_argument('--skills', help='comma-separated entry skills (default: ' + ','.join(DEFAULT_SKILLS) + ')')
+    ap.add_argument('--skills', help='skills to invoke by name, separated by commas (default: ' + ','.join(DEFAULT_SKILLS) + ')')
     ap.add_argument('--name-prefix', help='entry name prefix (default: superpowers-)')
     ap.add_argument('--home', help='use an isolated installation home')
     ap.add_argument('--opencode-config', help='additional OpenCode configuration file to audit')
-    ap.add_argument('--prune', action='store_true', help='remove unused, verified libraries')
+    ap.add_argument('--prune', action='store_true', help='remove verified skill bundles no installation uses')
     ap.add_argument('--dry-run', action='store_true', help='preview changes without applying them')
     return ap
 
@@ -1292,7 +1292,7 @@ def main(argv=None):
             if 'opencode' in selected:
                 print('Select the skill from the @ suggestions or the /skills menu.')
         if plan.changes and not args.dry_run:
-            print('Restart affected harness sessions.')
+            print('Restart affected agent sessions.')
     return 0
 
 
