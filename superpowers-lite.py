@@ -231,7 +231,8 @@ class Layout:
         self.codex = env('CODEX_HOME', self.home / '.codex')
         self.claude = env('CLAUDE_CONFIG_DIR', self.home / '.claude')
         self.pi = env('PI_CODING_AGENT_DIR', self.home / '.pi' / 'agent')
-        self.opencode = env('OPENCODE_CONFIG_DIR', env('XDG_CONFIG_HOME', self.home / '.config') / 'opencode')
+        self.opencode_default = env('XDG_CONFIG_HOME', self.home / '.config') / 'opencode'
+        self.opencode = env('OPENCODE_CONFIG_DIR', self.opencode_default)
         # agy does not implement ANTIGRAVITY_CONFIG_DIR. Keep installation
         # targets in the profile it actually discovers, including for --home.
         self.antigravity = self.home / '.gemini' / 'config'
@@ -967,9 +968,7 @@ def plugin_conflicts(layout, harnesses, version=None, discovered=None):
     fallback = layout.home / '.claude/CLAUDE.md'
     explicit_fallback = False
     if 'opencode' in harnesses:
-        dirs = [layout.opencode] + [p / '.opencode' for p in projects]
-        if not layout.isolated:
-            dirs.append(Path(os.environ.get('XDG_CONFIG_HOME', str(layout.home / '.config'))) / 'opencode')
+        dirs = [layout.opencode, layout.opencode_default] + [p / '.opencode' for p in projects]
         for directory in dict.fromkeys(dirs):
             for sub in ('plugins', 'plugin'):
                 if (directory / sub).is_dir():
@@ -1104,22 +1103,26 @@ def cleanup_old_instructions(layout, harnesses, plan, instruction_edit, migrate_
         warn(f'{ENV_VAR} is set in this process. This installer no longer sets it. Restart after removing unmarked launcher settings; old Windows setx values have no ownership record and are not silently erased.')
 
 
-def skill_files(root, root_files=True, seen=None):
-    """Follow directory links without looping and stop at each skill."""
+def skill_files(root, harness, seen=None):
+    """Mirror each loader's search depth without looping on directory links."""
+    if harness == 'antigravity':
+        yield from (p for p in root.glob('*/SKILL.md') if p.is_file())
+        return
+    root_files = seen is None and (harness == 'opencode' or harness == 'pi' and root.parent.name != '.agents')
     seen = set() if seen is None else seen
     if not root.is_dir() or root.resolve() in seen:
         return
     seen.add(root.resolve())
     skill = root / 'SKILL.md'
-    if skill.is_file():
+    if harness != 'codex' and skill.is_file():
         yield skill
         return
     for path in sorted(root.iterdir()):
         if path.name.startswith('.') or path.name == 'node_modules':
             continue
         if path.is_dir():
-            yield from skill_files(path, False, seen)
-        elif root_files and path.suffix == '.md' and path.is_file():
+            yield from skill_files(path, harness, seen)
+        elif (path.name == 'SKILL.md' or root_files and path.suffix == '.md') and path.is_file():
             yield path
 
 
@@ -1137,25 +1140,25 @@ def skill_roots(layout, harness):
         roots = [p / 'skills' for p in layout.antigravity_roots()] + [layout.home / '.agents' / 'skills']
         roots += [p / sub / 'skills' for p in projects for sub in ('.agents', '.agent', '_agents', '_agent')]
     else:
-        roots = [layout.home / '.agents/skills', layout.home / '.claude/skills', layout.claude / 'skills',
-                 layout.opencode / 'skills']
+        roots = [layout.home / '.agents/skills', layout.home / '.claude/skills', layout.claude / 'skills']
+        # OPENCODE_CONFIG_DIR adds a layer. The XDG roots stay discoverable.
+        roots += [d / sub for d in (layout.opencode, layout.opencode_default) for sub in ('skills', 'skill')]
         roots += [p / sub / 'skills' for p in projects for sub in ('.agents', '.claude', '.opencode')]
-        roots += [layout.opencode / 'skill'] + [p / '.opencode/skill' for p in projects]
+        roots += [p / '.opencode/skill' for p in projects]
     return list(dict.fromkeys(roots))
 
 
 def discover_skills(layout, harnesses, version=None):
     """Index nested skills once for the bootstrap audit and all public names."""
     discovered = {}
-    for harness in set(harnesses) & {'opencode', 'pi'}:
+    for harness in set(harnesses) - {'claude'}:
         skills = discovered[harness] = {}
         for root in skill_roots(layout, harness):
-            root_files = harness == 'opencode' or root.parent.name != '.agents'
-            for path in skill_files(root, root_files):
-                # V2 derives IDs from paths. V1 and Pi accept a declared
-                # name. Without a version, audit both forms conservatively.
+            for path in skill_files(root, harness):
+                # Only OpenCode v2 ignores the declared name. Check both
+                # forms when auditing without an OpenCode version.
                 names = {path.parent.name if path.name == 'SKILL.md' else path.stem}
-                if harness == 'pi' or version is None or version[0] == 1:
+                if harness != 'opencode' or version is None or version[0] == 1:
                     header = re.match(r'\A---\s*\n(.*?)\n---(?:\s|$)', read(path), re.S)
                     if header:
                         declared = re.search(r'^name:\s*[\'"]?([a-z0-9-]+)[\'"]?\s*(?:#.*)?$', header[1], re.M)
@@ -1173,6 +1176,7 @@ def check_collision(layout, harness, name, target, removed, discovered=None):
         candidates += [root.parent / 'commands' / (name + '.md') for root in roots]
     if harness in ('opencode', 'pi'):
         candidates += [root / (name + '.md') for root in roots]
+    if harness != 'claude':
         if discovered is None:
             discovered = discover_skills(layout, {harness})
         candidates += [p for p in discovered[harness].get(name, [])
