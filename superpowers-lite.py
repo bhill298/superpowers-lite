@@ -31,7 +31,7 @@ if sys.version_info < (3, 11):
     raise SystemExit('Python 3.11 or newer is required for validated TOML configuration.')
 import tomllib
 
-VERSION = '2.3.2'
+VERSION = '2.3.3'
 SCHEMA = 3
 REPO = 'obra/superpowers'
 DEFAULT_REF = '522986dabe61efd8bee711a6ffe30df679cf6195'
