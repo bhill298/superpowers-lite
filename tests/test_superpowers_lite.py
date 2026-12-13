@@ -279,6 +279,13 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(self.layout.config('opencode').exists())
         self.assertIn('opencode/autoinvoke: false', (self.layout.entry('opencode', 'superpowers-brainstorming') / 'SKILL.md').read_text())
 
+    def test_opencode_prints_the_invocation_for_each_version(self):
+        for version, prefix in [('1', '/'), ('2.0.4', '@'), ('2', '@')]:
+            with self.subTest(version=version), contextlib.redirect_stdout(io.StringIO()) as output:
+                lite.main(self.args + ['--only', 'opencode', '--opencode-version', version,
+                                       '--skills', 'brainstorming', '--name-prefix', 'my-', '--dry-run'])
+                self.assertIn(f'opencode: {prefix}my-brainstorming', output.getvalue().splitlines())
+
     def test_opencode_version_output_with_and_without_prefix(self):
         with patch.object(lite.shutil, 'which', return_value='opencode'), patch.object(lite.subprocess, 'run') as run:
             run.return_value.returncode = 0
