@@ -150,6 +150,16 @@ class InstructionTests(unittest.TestCase):
         self.run_cli('--only', 'codex', '--uninstall')
         self.assertEqual(path.read_bytes(), original)
 
+    def test_legacy_cleanup_preserves_unrecognized_and_inline_markers(self):
+        path = self.layout.codex / 'AGENTS.md'
+        original = ('<!-- superpowers-lite:example:begin -->\nUser note\n'
+                    '<!-- superpowers-lite:example:end -->\n'
+                    'Example: <!-- superpowers-lite:codex:begin -->text<!-- superpowers-lite:codex:end -->\n')
+        fixtures.put(path, original)
+        self.run_cli('--only', 'codex', '--migrate-legacy')
+        self.run_cli('--only', 'codex', '--uninstall')
+        self.assertEqual(path.read_text(), original)
+
     def test_old_schema_upgrade_and_owned_file_removal(self):
         self.run_cli()
         state = self.manifest()
