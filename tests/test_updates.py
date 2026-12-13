@@ -96,7 +96,7 @@ class UpdateTests(unittest.TestCase):
             self.cli('--smoke-test', 'installed')
         entry.write_bytes(body)
         (self.layout.store / 'bundles' / state['bundle'] / 'tools/codex.md').unlink()
-        with self.assertRaisesRegex(lite.SetupError, 'modified library'):
+        with self.assertRaisesRegex(lite.SetupError, 'modified skill bundle'):
             self.cli('--update-pin', 'installed')
         self.assertEqual(self.original, self.script.read_bytes())
 

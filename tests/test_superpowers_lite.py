@@ -694,7 +694,7 @@ class InstallerTests(unittest.TestCase):
         put(bundle / 'local.md', 'My edits\n')
         put(self.source / 'skills/brainstorming/new.md', 'Upstream addition\n')
         before = self.snapshot(self.home)
-        with self.assertRaisesRegex(lite.SetupError, 'Private library was modified'):
+        with self.assertRaisesRegex(lite.SetupError, 'Skill bundle was modified'):
             self.run_cli('--only', 'codex')
         self.assertEqual(self.snapshot(self.home), before)
         self.run_cli('--only', 'codex', '--uninstall')
