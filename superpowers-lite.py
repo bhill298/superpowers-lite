@@ -1541,11 +1541,15 @@ def markdown_contract(text):
     """Extract executable examples and template substitutions, not prose."""
     blocks, current, fence, language = [], [], None, ''
     for line in text.splitlines():
-        match = re.match(r'^\s*(`{3,}|~{3,})(.*)$', line)
+        match = re.match(r'^([ \t]*)(`{3,}|~{3,})(.*)$', line)
         if fence is None and match:
-            fence, language = match[1], match[2].strip().lower()
+            fence, language = match[2], match[3].strip().lower()
+            # The reviewer prompt contains a Bash fence indented four
+            # spaces. Its closing line is part of the surrounding prompt.
+            max_indent = max(3, len(match[1].expandtabs(4)))
             current = []
-        elif fence is not None and match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+        elif (fence is not None and match and len(match[1].expandtabs(4)) <= max_indent
+              and match[2].startswith(fence) and not match[3].strip()):
             if language not in ('mermaid', 'dot', 'text', 'plaintext'):
                 blocks.append((language, '\n'.join(current)))
             fence = None
@@ -1553,7 +1557,9 @@ def markdown_contract(text):
             current.append(line)
     if fence is not None:
         raise SetupError('Unclosed Markdown code fence')
-    substitutions = set(re.findall(r'\$\{[^}\n]+\}|\{\{[^}\n]+\}\}|\{[A-Z][A-Z0-9_]*\}', text))
+    # Keep repeated fields. Ignore Markdown link labels and [X] checkboxes.
+    substitutions = sorted(re.findall(
+        r'\$\{[^}\n]+\}|\{\{[^}\n]+\}\}|\{[A-Z][A-Z0-9_]*\}|\[[A-Z][A-Z0-9_]+\](?![\[(])', text))
     return blocks, substitutions
 
 
