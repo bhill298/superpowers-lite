@@ -6,6 +6,7 @@ import http.server
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import socket
@@ -37,7 +38,7 @@ def main():
         subprocess.run(['git', 'init', '-q', str(project)], check=True)
         env = os.environ.copy()
         for key in ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION',
-                    'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT', lite.ENV_VAR]:
+                    'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT', 'OPENCODE_DISABLE_CLAUDE_CODE_SKILLS']:
             env.pop(key, None)
         env.update({'HOME': str(home), 'USERPROFILE': str(home),
                     'XDG_CONFIG_HOME': str(home / '.config'), 'XDG_DATA_HOME': str(home / '.local/share'),
@@ -48,12 +49,10 @@ def main():
         layout.claude.mkdir(parents=True)
         (layout.claude / 'CLAUDE.md').write_text('FIXTURE_EXISTING_CLAUDE_RULE\n')
         with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()) as output:
-            version_tuple = lite.opencode_version(None)
-            if version_tuple[0] != 2:
-                raise SystemExit(f'Expected OpenCode v2 at {binary}.')
+            lite.check_opencode()
             lite.main(['--home', str(home), '--source', str(BASE / '.superpowers-review' / 'upstream'),
                        '--only', 'opencode'])
-        assert lite.load_manifest(layout)['harnesses']['opencode']['opencode_major'] == 2
+        assert not (layout.opencode / 'AGENTS.md').exists()
         invocations = next(line.split()[1:] for line in output.getvalue().splitlines() if line.startswith('opencode: '))
         version = subprocess.run([str(binary), '--version'], cwd=project, env=env,
                                  capture_output=True, text=True, check=True).stdout.strip()
@@ -92,9 +91,10 @@ def main():
                     '\n'.join(p.read_text(encoding='utf-8', errors='replace') for p in home.rglob('*.log')), encoding='utf-8')
             finally:
                 cleanup.close()
+        version_tuple = tuple(map(int, re.search(r'(\d+)\.(\d+)\.(\d+)', version).groups()))
         if version_tuple >= (2, 3, 1):
             check_instructions(binary, env, project, layout)
-            result['global_guidance_and_claude_fallback'] = 'localhost mock'
+            result['preserved_claude_fallback'] = 'localhost mock'
         (BASE / '.superpowers-review' / f'v2-{platform}-native-results.json').write_text(json.dumps(result, indent=2))
         print(json.dumps(result, indent=2))
 
@@ -119,8 +119,9 @@ def check_instructions(binary, env, project, layout):
             self.wfile.write(data)
 
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as mock:
-        cfg = layout.config('opencode')
-        data = json.loads(cfg.read_text())
+        cfg = layout.opencode / 'opencode.json'
+        assert not cfg.exists()
+        data = {}
         data['providers'] = {'lite': {'name': 'Lite', 'env': ['LITE_MOCK'],
                                       'package': '@opencode/ai/providers/openai-compatible',
                                       'settings': {'baseURL': f'http://127.0.0.1:{mock.server_port}/v1'},
@@ -134,8 +135,8 @@ def check_instructions(binary, env, project, layout):
         finally:
             mock.shutdown()
     requests = [json.dumps(body) for body in captured]
-    assert any('Superpowers Lite: explicitly started workflows' in raw and
-               'FIXTURE_EXISTING_CLAUDE_RULE' in raw for raw in requests), 'Missing global instructions'
+    assert any('FIXTURE_EXISTING_CLAUDE_RULE' in raw for raw in requests), 'Missing Claude rules'
+    assert all('Read each required skill and reference' not in raw for raw in requests)
     assert all('superpowers-brainstorming' not in raw for raw in requests), 'Manual skill advertised'
 
 
@@ -153,6 +154,7 @@ def check(api, home, version, invocations):
     api('POST', f'/api/experimental/session/{session["id"]}/skill', {'id': entry['id'], 'resume': False})
     messages = api('GET', f'/api/session/{session["id"]}/message')
     assert 'The user explicitly started' in json.dumps(messages), messages
+    assert 'Read each required skill and reference' in json.dumps(messages)
     # The terminal UI attaches a structured mention when the user selects
     # a skill from @ completion. Check it separately from direct activation.
     mention = '@' + entry['id']

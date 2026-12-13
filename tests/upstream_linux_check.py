@@ -89,21 +89,13 @@ def main():
         base = Path(temp)
         home = base / 'home with spaces'
         with contextlib.redirect_stdout(io.StringIO()) as log:
-            lite.main(['--home', str(home), '--only', ','.join(lite.HARNESSES), '--opencode-version', '1'])
+            lite.main(['--home', str(home), '--only', ','.join(lite.HARNESSES)])
         layout = lite.Layout(str(home))
         state = json.loads(layout.manifest.read_text())
         record = state['harnesses']['codex']
         assert record['provenance']['git_commit'] == lite.DEFAULT_REF
         bundle = layout.store / 'bundles' / record['bundle']
         assert lite.fingerprint(bundle) == record['bundle']
-        # The updater usually parses only changed files. Check that it can
-        # compare every template in this release on the next pin update.
-        markdown = list(bundle.rglob('*.md'))
-        for path in markdown:
-            try:
-                lite.markdown_contract(lite.read(path))
-            except lite.SetupError as exc:
-                raise AssertionError(f'{path.relative_to(bundle)}: {exc}') from exc
         for relative in ('brainstorming/builder-check-prompt.md',
                          'subagent-driven-development/references/branch-guard.md',
                          'subagent-driven-development/references/preflight.md',
@@ -154,7 +146,7 @@ def main():
             check_visuals(bundle, base)
         assert lite.fingerprint(bundle) == record['bundle']
         print(json.dumps({'platform': sys.platform, 'python': sys.version.split()[0], 'commit': lite.DEFAULT_REF,
-                          'download_install': 'passed', 'markdown_files_checked': len(markdown),
+                          'download_install': 'passed',
                           'task_start': started.strip(), 'task_done': done.strip(),
                           'review_package': review.strip(), 'failed_test_exit_preserved': failed.returncode,
                           'distinct_plan_workspaces': True, 'git_bash': bool(shell),

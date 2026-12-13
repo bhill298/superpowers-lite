@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [packageDir, cwd, agentDir, installerVersion] = process.argv.slice(2);
+const [packageDir, cwd, agentDir] = process.argv.slice(2);
 const sdk = await import(pathToFileURL(join(packageDir, 'dist/index.js')).href);
 const { AuthStorage, ModelRegistry, ModelRuntime, DefaultResourceLoader, SettingsManager,
         SessionManager, createAgentSession } = sdk;
@@ -14,7 +14,7 @@ const model = {
     reasoning: false, input: ['text'], contextWindow: 100000, maxTokens: 1000,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
-const marker = `<!-- superpowers-lite:${installerVersion}:pi:`;
+const marker = `<!-- superpowers-lite:pi:`;
 const report = { version: JSON.parse(readFileSync(join(packageDir, 'package.json'))).version };
 
 async function offlineRuntime() {
@@ -89,7 +89,7 @@ for (const withExtension of [false, true]) {
         const tools = ordinary.tools ?? system.flatMap((m) => m.toolsAdded ?? []);
         assert(!JSON.stringify(ordinary).includes(marker));
         assert(ours.every((s) => !JSON.stringify(ordinary).includes(s.name)));
-        assert(instructions.includes('Superpowers Lite: explicitly started workflows'));
+        assert(!instructions.includes('Read each required skill and reference'));
         const hasOverride = existsSync(join(agentDir, 'AGENTS.override.md'));
         assert(instructions.includes(hasOverride ? 'FIXTURE_PI_RULE_OVERRIDE' : 'FIXTURE_PI_RULE'));
         assert.equal(tools.some((t) => t.name === 'subagent'), withExtension);
@@ -97,6 +97,7 @@ for (const withExtension of [false, true]) {
         assert.equal(captured.length, 2);
         const explicit = JSON.stringify(captured[1].messages);
         assert(explicit.includes(marker));
+        assert(explicit.includes('Read each required skill and reference'));
         assert(explicit.includes('/tools/pi.md'));
         assert(explicit.includes('Design a fixture widget.'));
         assert(explicit.includes('authorizes chaining'));

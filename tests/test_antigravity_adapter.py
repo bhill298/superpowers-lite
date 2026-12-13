@@ -58,13 +58,9 @@ class AntigravityTests(unittest.TestCase):
             path.write_bytes(b'\xef\xbb\xbf# User rules\r\nPreserve these bytes.')
             originals[path] = path.read_bytes()
         self.run_cli('--only', 'antigravity')
-        managed = self.layout.antigravity / 'AGENTS.md'
+        self.run_cli('--only', 'antigravity')
         for path, content in originals.items():
-            if path == managed:
-                self.assertTrue(path.read_bytes().startswith(content))
-                self.assertIn(b'workflow-antigravity:begin', path.read_bytes())
-            else:
-                self.assertEqual(path.read_bytes(), content)
+            self.assertEqual(path.read_bytes(), content)
         before = self.snapshot(self.home)
         self.run_cli('--only', 'antigravity')
         self.assertEqual(before, self.snapshot(self.home))
@@ -103,7 +99,7 @@ class AntigravityTests(unittest.TestCase):
                 fixtures.put(path, 'Existing skill\n')
                 with self.assertRaisesRegex(lite.SetupError, 'Conflicting discoverable skill'):
                     lite.check_collision(self.layout, 'antigravity', name,
-                                         self.layout.entry('antigravity', name), [])
+                                         self.layout.entry('antigravity', name))
                 path.unlink()
                 path.parent.rmdir()
 
@@ -185,7 +181,6 @@ class AntigravityTests(unittest.TestCase):
     def test_manual_entry_and_modified_file_protection(self):
         self.run_cli('--only', 'antigravity')
         state = self.manifest()['harnesses']['antigravity']
-        self.assertEqual(state['configs'], {})
         entry = self.layout.entry('antigravity', 'superpowers-brainstorming') / 'SKILL.md'
         body = entry.read_text()
         self.assertIn('disable-model-invocation: true', body)

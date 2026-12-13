@@ -48,11 +48,13 @@ def main():
                 override.write_bytes(b'FIXTURE_PI_RULE_OVERRIDE\n')
                 lite.main(argv)
                 assert fallback.read_bytes() == original
+                assert override.read_bytes() == b'FIXTURE_PI_RULE_OVERRIDE\n'
+            assert fallback.read_bytes() == original
         env = os.environ.copy()
         env.update({'HOME': str(home), 'USERPROFILE': str(home),
                     'PI_CODING_AGENT_DIR': str(layout.pi)})
         result = subprocess.run(['node', str(Path(__file__).with_suffix('.mjs')),
-                                 str(package), str(project), str(layout.pi), lite.VERSION],
+                                 str(package), str(project), str(layout.pi)],
                                 env=env, cwd=project, capture_output=True, text=True,
                                 encoding='utf-8', timeout=90)
         if result.returncode:
